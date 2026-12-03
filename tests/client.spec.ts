@@ -694,26 +694,21 @@ describe('x-wop-access-mode / x-wop-api-version 灰度网关头', () => {
     for (const absent of [undefined, null]) {
       const draft = await client.buildRequest('POST', '/p', BODY, {
         ...FIXED,
-        accessMode: absent as unknown as 'public',
+        accessMode: absent as unknown as 'preview',
         apiVersion: absent as unknown as number,
       });
       expect(draft).toEqual(baseline);
     }
   });
 
-  it('accessMode=public：头写入且自动入签，canonical 可验', async () => {
+  it('accessMode=public：configuration 拒绝，不写入头', async () => {
     const client = makeClient();
-    const draft = await client.buildRequest('POST', '/p', BODY, { ...FIXED, accessMode: 'public' });
-    expect(draft.headers['x-wop-access-mode']).toBe('public');
-    expect('x-wop-api-version' in draft.headers).toBe(false);
-    expect(signedNamesOf(draft.headers)).toEqual([
-      'x-wop-access-mode',
-      'x-wop-appkey',
-      'x-wop-content-digest',
-      'x-wop-nonce',
-      'x-wop-timestamp',
-    ]);
-    expect(await verifyDraftCanonical(draft.headers, 'POST', '/p', '', fromBase64(MERCH_PUB))).toBe(true);
+    await expect(
+      client.buildRequest('POST', '/p', BODY, { ...FIXED, accessMode: 'public' as unknown as 'preview' }),
+    ).rejects.toMatchObject({
+      category: 'configuration',
+      message: 'accessMode 仅支持 preview（运维预览通道）；商户流量由网关分流规则控制',
+    });
   });
 
   it('accessMode=preview + apiVersion：两头写入且自动入签（排序位 + canonical 可验）', async () => {
@@ -780,9 +775,9 @@ describe('x-wop-access-mode / x-wop-api-version 灰度网关头', () => {
     });
     expect(draft.headers['x-wop-access-mode']).toBe('preview');
 
-    for (const bad of ['PUBLIC', 'Public', 'Preview', 'publicx', 'gray']) {
+    for (const bad of ['public', 'PUBLIC', 'Public', 'Preview', 'gray']) {
       await expect(
-        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'public' }),
+        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'preview' }),
       ).rejects.toMatchObject({ category: 'configuration' });
     }
   });
@@ -806,13 +801,13 @@ describe('x-wop-access-mode / x-wop-api-version 灰度网关头', () => {
     for (const blank of ['', '   ']) {
       const draft = await client.buildRequest('GET', '/p', undefined, {
         ...FIXED,
-        accessMode: blank as unknown as 'public',
+        accessMode: blank as unknown as 'preview',
       });
       expect('x-wop-access-mode' in draft.headers).toBe(false);
     }
     for (const bad of [1, true, {}]) {
       await expect(
-        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'public' }),
+        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'preview' }),
       ).rejects.toMatchObject({ category: 'configuration' });
     }
   });

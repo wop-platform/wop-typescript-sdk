@@ -79,10 +79,10 @@ export interface RequestOptions {
   subMchId?: string;
   /**
    * 灰度访问模式：出向写入 `x-wop-access-mode` 并自动纳入 signedHeaders。
-   * 仅接受 'public' | 'preview'（trim 后大小写敏感）；未设置 → 头缺席。
-   * 'preview' 必须同时设置 apiVersion，否则抛 configuration。
+   * 仅接受 'preview'（运维预览通道，trim 后大小写敏感）；普通商户由网关分流规则控制，
+   * 不设置该参数 → 头缺席。'preview' 必须同时设置 apiVersion，否则抛 configuration。
    */
-  accessMode?: 'public' | 'preview';
+  accessMode?: 'preview';
   /**
    * API 版本号：出向写入 `x-wop-api-version` 并自动纳入 signedHeaders。
    * 必须为正整数；未设置 → 头缺席。
@@ -130,7 +130,7 @@ const REQUEST_ID_HEADER = 'x-wop-request-id';
 /** ISV D-13 子商户身份头（值 = 子商户 plf_co_id）；存在即入签，缺席 = 应用自身身份（AC-20） */
 const SUB_MCH_ID_HEADER = 'x-wop-sub-mch-id';
 
-/** 灰度访问模式头（值仅 public / preview）；存在即入签，缺席 = 网关默认访问模式 */
+/** 灰度访问模式头（值仅 preview，运维预览通道）；存在即入签，缺席 = 由网关分流规则控制 */
 const ACCESS_MODE_HEADER = 'x-wop-access-mode';
 
 /** API 版本号头（正整数）；存在即入签，缺席 = 网关默认版本 */
@@ -219,25 +219,25 @@ function resolveSubMchId(raw: string | undefined): string | null {
 /**
  * accessMode 校验（构造即拒，configuration 类）：
  * 未设置（undefined/null/空串/纯空白）→ 头缺席；设置则 trim 后必须精确等于
- * 'public' | 'preview'（大小写敏感）。
+ * 'preview'（大小写敏感）。普通商户由网关分流规则控制，不接受显式选版值。
  */
-function resolveAccessMode(raw: unknown): 'public' | 'preview' | null {
+function resolveAccessMode(raw: unknown): 'preview' | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'string') {
     throw new WopError(
-      "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+      'accessMode 仅支持 preview（运维预览通道）；商户流量由网关分流规则控制',
       'configuration',
     );
   }
   const trimmed = trimAll(raw);
   if (trimmed === '') return null;
-  if (trimmed !== 'public' && trimmed !== 'preview') {
+  if (trimmed !== 'preview') {
     throw new WopError(
-      "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+      'accessMode 仅支持 preview（运维预览通道）；商户流量由网关分流规则控制',
       'configuration',
     );
   }
-  return trimmed as 'public' | 'preview';
+  return trimmed;
 }
 
 /**

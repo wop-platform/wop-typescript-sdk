@@ -72,6 +72,9 @@ const t4: AssertEq<SendResult extends VerifyResult ? true : false, true> = true;
 const t5: AssertEq<WopErrorCategory, 'parse' | 'unsupported' | 'integrity' | 'signature' | 'decrypt' | 'consistency' | 'configuration' | 'system'> = true;
 const t6: AssertEq<TransportRequest['body'], string> = true;
 const t7: AssertEq<TransportResponse['headers'], Record<string, string>> = true;
+const t8: AssertEq<RequestOptions['accessMode'], 'preview' | undefined> = true;
+// @ts-expect-error public 显式选版已被拒：商户流量由网关分流规则控制
+const REJECT_PUBLIC_ACCESS_MODE: RequestOptions = { accessMode: 'public', apiVersion: 2 };
 
 const CONFIG: WopConfig = {
   appKey: 'consumer-type-check',
@@ -171,7 +174,7 @@ async function consumeClient(): Promise<void> {
 /** 顶层引用：满足 noUnusedLocals；本文件只编译不运行（noEmit），无运行时副作用 */
 void [
   consumeCryptoPrimitives, consumeClient, REQ, RESP,
-  t1, t2, t3, t4, t5, t6, t7,
+  t1, t2, t3, t4, t5, t6, t7, t8, REJECT_PUBLIC_ACCESS_MODE,
   sigLen, dekAlg, ENCODED, TRIMMED, CANON_H, CANON,
   SIG_MSG_FAILED, DECRYPT_MSG_FAILED, ERR_CATEGORY, B,
 ];

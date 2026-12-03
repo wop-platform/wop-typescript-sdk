@@ -846,19 +846,19 @@ describe('subMchId：ISV D-13 校验文案与边界（2026-10 增量）', () => 
 });
 
 describe('accessMode / apiVersion 校验文案与边界', () => {
-  it('非法 accessMode：消息全等 + configuration（大小写敏感/非字符串）', async () => {
+  it('非法 accessMode：消息全等 + configuration（public/大小写敏感/非字符串）', async () => {
     const client = makeMutClient();
-    for (const bad of ['PUBLIC', 'Public', 'Preview', 'gray', 1]) {
+    for (const bad of ['public', 'PUBLIC', 'Public', 'Preview', 'gray', 1]) {
       await expect(
-        client.buildRequest('GET', '/p', undefined, { accessMode: bad as 'public' }),
+        client.buildRequest('GET', '/p', undefined, { accessMode: bad as 'preview' }),
       ).rejects.toMatchObject({
-        message: "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+        message: 'accessMode 仅支持 preview（运维预览通道）；商户流量由网关分流规则控制',
         category: 'configuration',
       });
     }
     for (const blank of ['', '   ']) {
       const draft = await client.buildRequest('GET', '/p', undefined, {
-        accessMode: blank as 'public',
+        accessMode: blank as 'preview',
       });
       expect('x-wop-access-mode' in draft.headers).toBe(false);
     }

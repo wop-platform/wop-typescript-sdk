@@ -162,7 +162,7 @@ export interface RequestDraft {
 
 // @public
 export interface RequestOptions {
-    accessMode?: 'public' | 'preview';
+    accessMode?: 'preview';
     apiVersion?: number;
     dek?: Uint8Array;
     expiredSeconds?: number;

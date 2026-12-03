@@ -111,7 +111,7 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 
 ## 灰度访问模式与 API 版本（可选）
 
-参与网关灰度发布时，按请求传 `accessMode`（`'public'` | `'preview'`）与 `apiVersion`（正整数）：
+`accessMode` 仅用于**运维预览通道**（`'preview'`），必须同时传 `apiVersion`（正整数）：
 
 ```ts
 const draft = await client.buildRequest('POST', '/v1/order/create', body, {
@@ -120,10 +120,18 @@ const draft = await client.buildRequest('POST', '/v1/order/create', body, {
 });
 ```
 
+**普通商户不设置 `accessMode`**：版本选择由网关分流规则控制，SDK 不接受商户显式指定版本
+（`public` 等值均会在构造期抛 `configuration`）。商户正常调用只需：
+
+```ts
+const draft = await client.buildRequest('POST', '/v1/order/create', body);
+```
+
 SDK 自动写入 `x-wop-access-mode` / `x-wop-api-version` 并纳入 `x-wop-sign` 的 signedHeaders。
-两个选项均未设置时不发送对应头，行为与旧版一致；`accessMode` 仅接受 `public` / `preview`
+两个选项均未设置时不发送对应头，行为与旧版一致；`accessMode` 仅接受 `preview`
 （trim 后大小写敏感），`apiVersion` 须为正整数，`accessMode: 'preview'` 必须同时指定
-`apiVersion`，违规在构造期抛 `configuration`。仅设置 `apiVersion` 时按默认访问模式携带版本号。
+`apiVersion`，违规在构造期抛 `configuration`。仅设置 `apiVersion` 时按默认访问模式携带版本号，
+商户调用无需设置。
 使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加
 `x-wop-access-mode`、`x-wop-api-version`。
 
