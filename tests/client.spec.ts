@@ -671,3 +671,199 @@ describe('x-wop-sub-mch-id 子商户身份头（ISV D-13）', () => {
     expect(a).toEqual(b);
   });
 });
+
+describe('x-wop-access-mode / x-wop-api-version 灰度网关头', () => {
+  const FIXED = { timestamp: 1, nonce: 'n', requestId: 'req-fixed' } as const;
+
+  function signedNamesOf(headers: Record<string, string>): string[] {
+    return headers['x-wop-sign']!.split('/')[2]!.split(';');
+  }
+
+  it('未设置 / 运行时 undefined|null：两个头均缺席且签名清单与基线一致', async () => {
+    const client = makeClient();
+    const baseline = await client.buildRequest('POST', '/p', BODY, FIXED);
+    expect('x-wop-access-mode' in baseline.headers).toBe(false);
+    expect('x-wop-api-version' in baseline.headers).toBe(false);
+    expect(signedNamesOf(baseline.headers)).toEqual([
+      'x-wop-appkey',
+      'x-wop-content-digest',
+      'x-wop-nonce',
+      'x-wop-timestamp',
+    ]);
+
+    for (const absent of [undefined, null]) {
+      const draft = await client.buildRequest('POST', '/p', BODY, {
+        ...FIXED,
+        accessMode: absent as unknown as 'public',
+        apiVersion: absent as unknown as number,
+      });
+      expect(draft).toEqual(baseline);
+    }
+  });
+
+  it('accessMode=public：头写入且自动入签，canonical 可验', async () => {
+    const client = makeClient();
+    const draft = await client.buildRequest('POST', '/p', BODY, { ...FIXED, accessMode: 'public' });
+    expect(draft.headers['x-wop-access-mode']).toBe('public');
+    expect('x-wop-api-version' in draft.headers).toBe(false);
+    expect(signedNamesOf(draft.headers)).toEqual([
+      'x-wop-access-mode',
+      'x-wop-appkey',
+      'x-wop-content-digest',
+      'x-wop-nonce',
+      'x-wop-timestamp',
+    ]);
+    expect(await verifyDraftCanonical(draft.headers, 'POST', '/p', '', fromBase64(MERCH_PUB))).toBe(true);
+  });
+
+  it('accessMode=preview + apiVersion：两头写入且自动入签（排序位 + canonical 可验）', async () => {
+    const client = makeClient();
+    const draft = await client.buildRequest('POST', '/p', BODY, {
+      ...FIXED,
+      accessMode: 'preview',
+      apiVersion: 2,
+    });
+    expect(draft.headers['x-wop-access-mode']).toBe('preview');
+    expect(draft.headers['x-wop-api-version']).toBe('2');
+    expect(signedNamesOf(draft.headers)).toEqual([
+      'x-wop-access-mode',
+      'x-wop-api-version',
+      'x-wop-appkey',
+      'x-wop-content-digest',
+      'x-wop-nonce',
+      'x-wop-timestamp',
+    ]);
+    expect(await verifyDraftCanonical(draft.headers, 'POST', '/p', '', fromBase64(MERCH_PUB))).toBe(true);
+  });
+
+  it('仅 apiVersion：允许（preview 才要求配套）且入签', async () => {
+    const client = makeClient();
+    const draft = await client.buildRequest('GET', '/p', undefined, { ...FIXED, apiVersion: 1 });
+    expect(draft.headers['x-wop-api-version']).toBe('1');
+    expect('x-wop-access-mode' in draft.headers).toBe(false);
+    expect(signedNamesOf(draft.headers)).toEqual([
+      'x-wop-api-version',
+      'x-wop-appkey',
+      'x-wop-nonce',
+      'x-wop-timestamp',
+    ]);
+  });
+
+  it('L2：两个头与 digest/encrypt 同入签且 canonical 可验', async () => {
+    const client = makeClient();
+    const draft = await client.buildRequest('POST', '/p', BODY, {
+      ...FIXED,
+      level: 'L2',
+      dek: new Uint8Array(32).fill(7),
+      iv: new Uint8Array(12).fill(9),
+      accessMode: 'preview',
+      apiVersion: 3,
+    });
+    expect(signedNamesOf(draft.headers)).toEqual([
+      'x-wop-access-mode',
+      'x-wop-api-version',
+      'x-wop-appkey',
+      'x-wop-content-digest',
+      'x-wop-encrypt',
+      'x-wop-nonce',
+      'x-wop-timestamp',
+    ]);
+    expect(await verifyDraftCanonical(draft.headers, 'POST', '/p', '', fromBase64(MERCH_PUB))).toBe(true);
+  });
+
+  it('accessMode 首尾空白 trim 后上行；大小写敏感', async () => {
+    const client = makeClient();
+    const draft = await client.buildRequest('GET', '/p', undefined, {
+      ...FIXED,
+      accessMode: '  preview \t' as unknown as 'preview',
+      apiVersion: 2,
+    });
+    expect(draft.headers['x-wop-access-mode']).toBe('preview');
+
+    for (const bad of ['PUBLIC', 'Public', 'Preview', 'publicx', 'gray']) {
+      await expect(
+        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'public' }),
+      ).rejects.toMatchObject({ category: 'configuration' });
+    }
+  });
+
+  it('accessMode=preview 缺 apiVersion：configuration 拒绝', async () => {
+    const client = makeClient();
+    await expect(
+      client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: 'preview' }),
+    ).rejects.toMatchObject({ category: 'configuration' });
+    await expect(
+      client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: 'preview' }),
+    ).rejects.toThrow(/accessMode='preview' 时必须同时设置 apiVersion/);
+    // trim 后为 preview 同样受约束
+    await expect(
+      client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: ' preview ' as unknown as 'preview' }),
+    ).rejects.toThrow(/必须同时设置 apiVersion/);
+  });
+
+  it('空串/纯空白视为未设置（头缺席）；非字符串或非法值拒绝', async () => {
+    const client = makeClient();
+    for (const blank of ['', '   ']) {
+      const draft = await client.buildRequest('GET', '/p', undefined, {
+        ...FIXED,
+        accessMode: blank as unknown as 'public',
+      });
+      expect('x-wop-access-mode' in draft.headers).toBe(false);
+    }
+    for (const bad of [1, true, {}]) {
+      await expect(
+        client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: bad as unknown as 'public' }),
+      ).rejects.toMatchObject({ category: 'configuration' });
+    }
+  });
+
+  it('非法 apiVersion（0/负/小数/NaN/Infinity/字符串）：configuration 拒绝', async () => {
+    const client = makeClient();
+    for (const bad of [0, -1, 1.5, NaN, Infinity, -Infinity, '2' as unknown as number]) {
+      await expect(
+        client.buildRequest('GET', '/p', undefined, { ...FIXED, apiVersion: bad }),
+      ).rejects.toMatchObject({ category: 'configuration' });
+    }
+    // preview + 非法版本：值校验先于依赖校验
+    await expect(
+      client.buildRequest('GET', '/p', undefined, { ...FIXED, accessMode: 'preview', apiVersion: 0 }),
+    ).rejects.toThrow(/apiVersion 须为正整数/);
+  });
+
+  it('execute 路径：两头经 options 透传上行并入签（fetch mock 捕获请求头）', async () => {
+    const client = new WopClient({
+      appKey: 'test-app-key',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: 'https://gw.example.com/gateway',
+    });
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200, headers: {} }));
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      await client.execute('GET', '/p', undefined, {
+        ...FIXED,
+        accessMode: 'preview',
+        apiVersion: 2,
+      });
+      const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]!;
+      const headers = init.headers as Record<string, string>;
+      expect(headers['x-wop-access-mode']).toBe('preview');
+      expect(headers['x-wop-api-version']).toBe('2');
+      expect(signedNamesOf(headers)).toContain('x-wop-access-mode');
+      expect(signedNamesOf(headers)).toContain('x-wop-api-version');
+      expect(signedNamesOf(headers)).not.toContain('x-wop-request-id');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('幂等：同固定 options 两次构造全等', async () => {
+    const client = makeClient();
+    const opts = { ...FIXED, accessMode: 'preview', apiVersion: 2 } as const;
+    const a = await client.buildRequest('POST', '/p', BODY, opts);
+    const b = await client.buildRequest('POST', '/p', BODY, opts);
+    expect(a).toEqual(b);
+  });
+});

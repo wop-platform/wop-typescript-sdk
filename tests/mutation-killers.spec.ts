@@ -844,3 +844,65 @@ describe('subMchId：ISV D-13 校验文案与边界（2026-10 增量）', () => 
     }
   });
 });
+
+describe('accessMode / apiVersion 校验文案与边界', () => {
+  it('非法 accessMode：消息全等 + configuration（大小写敏感/非字符串）', async () => {
+    const client = makeMutClient();
+    for (const bad of ['PUBLIC', 'Public', 'Preview', 'gray', 1]) {
+      await expect(
+        client.buildRequest('GET', '/p', undefined, { accessMode: bad as 'public' }),
+      ).rejects.toMatchObject({
+        message: "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+        category: 'configuration',
+      });
+    }
+    for (const blank of ['', '   ']) {
+      const draft = await client.buildRequest('GET', '/p', undefined, {
+        accessMode: blank as 'public',
+      });
+      expect('x-wop-access-mode' in draft.headers).toBe(false);
+    }
+  });
+
+  it('preview 缺 apiVersion：消息全等 + configuration', async () => {
+    const client = makeMutClient();
+    await expect(
+      client.buildRequest('GET', '/p', undefined, { accessMode: 'preview' }),
+    ).rejects.toMatchObject({
+      message: "accessMode='preview' 时必须同时设置 apiVersion",
+      category: 'configuration',
+    });
+  });
+
+  it('非法 apiVersion：消息全等 + configuration（0/负/小数/NaN/字符串）', async () => {
+    const client = makeMutClient();
+    for (const bad of [0, -1, 1.5, NaN, Infinity, '2' as unknown as number]) {
+      await expect(
+        client.buildRequest('GET', '/p', undefined, { apiVersion: bad }),
+      ).rejects.toMatchObject({
+        message: 'apiVersion 须为正整数',
+        category: 'configuration',
+      });
+    }
+  });
+
+  it('合法值写头并入签（杀常量/比较运算变异）', async () => {
+    const client = makeMutClient();
+    const signedNames = (headers: Record<string, string>): string[] =>
+      headers['x-wop-sign']!.split('/')[2]!.split(';');
+    const draft = await client.buildRequest('POST', '/p', '{}', {
+      timestamp: 1,
+      nonce: 'n',
+      accessMode: 'preview',
+      apiVersion: 2,
+    });
+    expect(draft.headers['x-wop-access-mode']).toBe('preview');
+    expect(draft.headers['x-wop-api-version']).toBe('2');
+    expect(signedNames(draft.headers)).toContain('x-wop-access-mode');
+    expect(signedNames(draft.headers)).toContain('x-wop-api-version');
+
+    const absent = await client.buildRequest('GET', '/p', undefined, { timestamp: 1, nonce: 'n' });
+    expect(absent.headers['x-wop-access-mode']).toBeUndefined();
+    expect(absent.headers['x-wop-api-version']).toBeUndefined();
+  });
+});

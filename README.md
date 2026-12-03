@@ -109,6 +109,24 @@ SDK 自动写入 `x-wop-sub-mch-id` 并纳入 `x-wop-sign` 的 signedHeaders。�
 在此之前携带该头会被网关忽略（按应用自身身份执行），请勿在网关就绪前启用。使用 CORS 精确
 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `x-wop-sub-mch-id`。
 
+## 灰度访问模式与 API 版本（可选）
+
+参与网关灰度发布时，按请求传 `accessMode`（`'public'` | `'preview'`）与 `apiVersion`（正整数）：
+
+```ts
+const draft = await client.buildRequest('POST', '/v1/order/create', body, {
+  accessMode: 'preview',
+  apiVersion: 2,
+});
+```
+
+SDK 自动写入 `x-wop-access-mode` / `x-wop-api-version` 并纳入 `x-wop-sign` 的 signedHeaders。
+两个选项均未设置时不发送对应头，行为与旧版一致；`accessMode` 仅接受 `public` / `preview`
+（trim 后大小写敏感），`apiVersion` 须为正整数，`accessMode: 'preview'` 必须同时指定
+`apiVersion`，违规在构造期抛 `configuration`。仅设置 `apiVersion` 时按默认访问模式携带版本号。
+使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加
+`x-wop-access-mode`、`x-wop-api-version`。
+
 ## 破坏性变更
 
 - **path 含 `?` 从「拆分入 canonical」改为构造期拒绝**：`buildRequest` / `send` / `execute` 对含 `?` 或 `#` 的 path 直接抛错（configuration 类）。网关 canonical 本就不支持 query 参数，fail-fast 早于签名与发送；带筛选条件的接口请改用 body 表达。

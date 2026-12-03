@@ -77,6 +77,17 @@ export interface RequestOptions {
    * 防头注入/签名歧义）；trim 后不得含内部空格；trim 后长度 ≤ 128；违规抛 configuration。
    */
   subMchId?: string;
+  /**
+   * 灰度访问模式：出向写入 `x-wop-access-mode` 并自动纳入 signedHeaders。
+   * 仅接受 'public' | 'preview'（trim 后大小写敏感）；未设置 → 头缺席。
+   * 'preview' 必须同时设置 apiVersion，否则抛 configuration。
+   */
+  accessMode?: 'public' | 'preview';
+  /**
+   * API 版本号：出向写入 `x-wop-api-version` 并自动纳入 signedHeaders。
+   * 必须为正整数；未设置 → 头缺席。
+   */
+  apiVersion?: number;
 }
 
 /** buildRequest 产物:可直接交任意 HTTP 栈发送的(method, path, headers, wireBody) */
@@ -118,6 +129,12 @@ const REQUEST_ID_HEADER = 'x-wop-request-id';
 
 /** ISV D-13 子商户身份头（值 = 子商户 plf_co_id）；存在即入签，缺席 = 应用自身身份（AC-20） */
 const SUB_MCH_ID_HEADER = 'x-wop-sub-mch-id';
+
+/** 灰度访问模式头（值仅 public / preview）；存在即入签，缺席 = 网关默认访问模式 */
+const ACCESS_MODE_HEADER = 'x-wop-access-mode';
+
+/** API 版本号头（正整数）；存在即入签，缺席 = 网关默认版本 */
+const API_VERSION_HEADER = 'x-wop-api-version';
 
 /** 附录 I/I2 trim 集 = 附录 G2 TrimAll 空白类（空格、\t、\n、\x0B、\f、\r）。
  * 逐字符扫描去两端（CodeQL：正则量词在超长重复串上有回溯放大面，线性扫描等价且无此面）；
@@ -197,6 +214,43 @@ function resolveSubMchId(raw: string | undefined): string | null {
     throw new WopError(`subMchId 长度不能超过 128（实际 ${trimmed.length}）`, 'configuration');
   }
   return trimmed;
+}
+
+/**
+ * accessMode 校验（构造即拒，configuration 类）：
+ * 未设置（undefined/null/空串/纯空白）→ 头缺席；设置则 trim 后必须精确等于
+ * 'public' | 'preview'（大小写敏感）。
+ */
+function resolveAccessMode(raw: unknown): 'public' | 'preview' | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new WopError(
+      "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+      'configuration',
+    );
+  }
+  const trimmed = trimAll(raw);
+  if (trimmed === '') return null;
+  if (trimmed !== 'public' && trimmed !== 'preview') {
+    throw new WopError(
+      "accessMode 仅支持 'public' 或 'preview'（trim 后大小写敏感）",
+      'configuration',
+    );
+  }
+  return trimmed as 'public' | 'preview';
+}
+
+/**
+ * apiVersion 校验（构造即拒，configuration 类）：
+ * 未设置（undefined/null）→ 头缺席；设置则必须为 number 类型的正整数
+ * （字符串数字/小数/0/负数/NaN/Infinity 均拒）。
+ */
+function resolveApiVersion(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+    throw new WopError('apiVersion 须为正整数', 'configuration');
+  }
+  return raw;
 }
 
 /** 签名 base64url 定长（字符）→ 解码字节定长（§3.3①：2048→256B，3072→384B，4096→512B） */
@@ -328,6 +382,12 @@ export class WopClient {
     const resolvedRequestId = resolveRequestId(options.requestId);
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
+    // 灰度访问模式/API 版本构造即校验（fail-fast，不延迟到发送前）
+    const resolvedAccessMode = resolveAccessMode(options.accessMode);
+    const resolvedApiVersion = resolveApiVersion(options.apiVersion);
+    if (resolvedAccessMode === 'preview' && resolvedApiVersion === null) {
+      throw new WopError("accessMode='preview' 时必须同时设置 apiVersion", 'configuration');
+    }
     if (level === 'L2' && !hasBody) {
       throw new WopError('L2 加密需要非空 body', 'parse');
     }
@@ -343,6 +403,13 @@ export class WopClient {
     // ISV D-13：签名前写入 → signedHeaders（Object.keys 排序）自动包含；缺席 = 应用自身身份
     if (resolvedSubMchId !== null) {
       headers[SUB_MCH_ID_HEADER] = resolvedSubMchId;
+    }
+    // 签名前写入 → signedHeaders 自动包含；缺席 = 网关默认访问模式/版本
+    if (resolvedAccessMode !== null) {
+      headers[ACCESS_MODE_HEADER] = resolvedAccessMode;
+    }
+    if (resolvedApiVersion !== null) {
+      headers[API_VERSION_HEADER] = String(resolvedApiVersion);
     }
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
