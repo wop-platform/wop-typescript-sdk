@@ -1,6 +1,6 @@
 import { WopError } from '../error';
 
-/** K20：HTTPS 绝对 URL，拒绝 query/fragment */
+/** K20：HTTPS 绝对 URL（回环主机允许 http），拒绝 query/fragment */
 export function validateGatewayUrl(value: string | null | undefined, fieldName: string): string {
   if (value == null || value.trim() === '') {
     throw new WopError(`${fieldName} 不是合法 URL: ${value ?? ''}`, 'configuration');
@@ -12,13 +12,22 @@ export function validateGatewayUrl(value: string | null | undefined, fieldName: 
   } catch {
     throw new WopError(`${fieldName} 不是合法 URL: ${trimmed}`, 'configuration');
   }
-  if (url.protocol !== 'https:') {
-    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${trimmed}`, 'configuration');
+  // 明文仅对回环主机放行：本机联调/自建 mock 网关不需要 TLS，公网主机仍强制 HTTPS。
+  // 只认三个规范写法（localhost / 127.0.0.1 / [::1]）：放行面越小，越不会把生产流量误导向明文。
+  // WHATWG URL 已把 IPv6 主机归一为带方括号形态；127.0.0.2、127.1 等变体不在放行范围。
+  const host = url.hostname.toLowerCase();
+  const plainLoopback =
+    url.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]');
+  if (url.protocol !== 'https:' && !plainLoopback) {
+    throw new WopError(
+      `${fieldName} 须为 HTTPS 绝对 URL（仅 localhost / 127.0.0.1 / [::1] 允许 http）: ${trimmed}`,
+      'configuration',
+    );
   }
   if (url.search !== '' || url.hash !== '') {
     throw new WopError(`${fieldName} 不得含 query 或 fragment: ${trimmed}`, 'configuration');
   }
-  let normalized = `https://${url.hostname.toLowerCase()}`;
+  let normalized = `${url.protocol}//${host}`;
   if (url.port) {
     normalized += `:${url.port}`;
   }
