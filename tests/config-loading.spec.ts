@@ -254,6 +254,23 @@ describe('url：校验与归一', () => {
     expect(() => validateGatewayUrl('https://gw.example.com/#f', 'x')).toThrowError('fragment');
   });
 
+  it('回环主机放行 http 且保留 scheme 与端口', () => {
+    expect(validateGatewayUrl('http://localhost:8080/gateway/', 'x')).toBe('http://localhost:8080/gateway');
+    expect(validateGatewayUrl('HTTP://127.0.0.1:8080/gateway', 'x')).toBe('http://127.0.0.1:8080/gateway');
+    expect(validateGatewayUrl('http://[::1]:8080/gateway', 'x')).toBe('http://[::1]:8080/gateway');
+  });
+
+  it('回环之外的明文主机一律拒绝', () => {
+    for (const value of [
+      'http://127.0.0.2/gateway',
+      'http://localhost./gateway',
+      'http://[::2]/gateway',
+      'http://[::ffff:127.0.0.1]/gateway',
+    ]) {
+      expect(() => validateGatewayUrl(value, 'serverRoot')).toThrowError('HTTPS');
+    }
+  });
+
   it('validateApiPath 语法域', () => {
     expect(() => validateApiPath('/a?b')).toThrowError('query');
     expect(() => validateApiPath('/a#b')).toThrowError('fragment');

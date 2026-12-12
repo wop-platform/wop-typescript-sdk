@@ -525,7 +525,7 @@ describe('config 链：必填项/默认值/字段映射/边界全等（2026-10 �
   it('serverRoot 非 HTTPS 经 validateAndNormalize 链路 → fieldName 字面量全等（41 行）', () => {
     expectThrow(
       () => validateAndNormalize({ ...baseOk, serverRoot: 'http://x.test' } as unknown as Parameters<typeof validateAndNormalize>[0]),
-      'serverRoot 须为 HTTPS 绝对 URL: http://x.test',
+      'serverRoot 须为 HTTPS 绝对 URL（仅 localhost / 127.0.0.1 / [::1] 允许 http）: http://x.test',
       'configuration',
     );
   });
@@ -676,7 +676,7 @@ describe('loader/url：加载与校验文案全等 + path 边界（2026-10 增�
   it('validateGatewayUrl 四态文案全等 + configuration', () => {
     expectThrow(() => validateGatewayUrl('', 'serverRoot'), 'serverRoot 不是合法 URL: ', 'configuration');
     expectThrow(() => validateGatewayUrl('not-a-url', 'serverRoot'), 'serverRoot 不是合法 URL: not-a-url', 'configuration');
-    expectThrow(() => validateGatewayUrl('http://gw.test', 'serverRoot'), 'serverRoot 须为 HTTPS 绝对 URL: http://gw.test', 'configuration');
+    expectThrow(() => validateGatewayUrl('http://gw.test', 'serverRoot'), 'serverRoot 须为 HTTPS 绝对 URL（仅 localhost / 127.0.0.1 / [::1] 允许 http）: http://gw.test', 'configuration');
     expectThrow(() => validateGatewayUrl('https://gw.test?q=1', 'serverRoot'), 'serverRoot 不得含 query 或 fragment: https://gw.test?q=1', 'configuration');
   });
 
