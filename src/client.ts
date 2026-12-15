@@ -213,7 +213,7 @@ function normalizeBody(body: string | object | null | undefined): string | undef
     }
     return encoded;
   } catch (e) {
-    throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'parse', e);
+    throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'configuration', e);
   }
 }
 

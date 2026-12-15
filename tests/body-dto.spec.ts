@@ -98,7 +98,7 @@ describe('请求体 DTO 归一化', () => {
 
     await expect(client.buildRequest('POST', '/p', circular)).rejects.toMatchObject({
       name: 'WopError',
-      category: 'parse',
+      category: 'configuration',
       message: expect.stringMatching(/序列化失败/),
     });
 
@@ -121,7 +121,7 @@ describe('请求体 DTO 归一化', () => {
     ]) {
       await expect(client.buildRequest('POST', '/p', body)).rejects.toMatchObject({
         name: 'WopError',
-        category: 'parse',
+        category: 'configuration',
         message: expect.stringMatching(reason),
       });
     }
