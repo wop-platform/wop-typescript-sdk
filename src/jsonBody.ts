@@ -217,7 +217,7 @@ function visitContainer(value: object, tag: string, shadowed: boolean, ancestors
 function visitArray(value: readonly unknown[], ancestors: Set<object>): JsonValue[] {
   const out: JsonValue[] = [];
   // 与 LengthOfArrayLike 同：进入遍历时读一次长度，getter / Proxy 后续改 length 不改变遍历次数
-  const length = value.length;
+  const { length } = value;
   for (let i = 0; i < length; i++) {
     const item = visitProperty(value[i], String(i), ancestors);
     out.push(item === OMITTED ? null : item);
