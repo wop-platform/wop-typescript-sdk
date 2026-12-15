@@ -51,6 +51,19 @@ async function wireOf(body: unknown, options = {}): Promise<string> {
   return draft.wireBody;
 }
 
+/** 在实例上定义自有属性：模拟被改写的 size / byteLength 与被影子化的 @@toStringTag */
+function withOwn<T extends object>(value: T, key: PropertyKey, shadow: unknown): T {
+  return Object.defineProperty(value, key, { value: shadow });
+}
+
+/** 已分离缓冲区上的 DataView：byteLength getter 抛错 */
+function detachedDataView(): DataView {
+  const buffer = new ArrayBuffer(8);
+  const view = new DataView(buffer);
+  structuredClone(buffer, { transfer: [buffer] });
+  return view;
+}
+
 const ORIGINAL_TZ = process.env.TZ;
 function restoreTz(): void {
   if (ORIGINAL_TZ === undefined) delete process.env.TZ;
@@ -125,6 +138,11 @@ describe('Date 的其他落点', () => {
 
   it('实例上改写的 getTime 不生效，时间点取内建槽', async () => {
     const at = Object.assign(new Date('2026-12-15T09:00:00Z'), { getTime: () => 0 });
+    expect(await wireOf({ at })).toBe('{"at":"2026-12-15 17:00:00"}');
+  });
+
+  it('影子化 @@toStringTag 的 Date 仍按内部槽走平台形态', async () => {
+    const at = withOwn(new Date('2026-12-15T09:00:00Z'), Symbol.toStringTag, 'Object');
     expect(await wireOf({ at })).toBe('{"at":"2026-12-15 17:00:00"}');
   });
 
@@ -228,7 +246,28 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['共享引用', { a: shared, b: shared, c: [shared, shared] }],
     ['数组非下标自有属性被忽略', Object.assign([1], { extra: 2 })],
     ['零字节的 ArrayBuffer / SharedArrayBuffer / DataView', { b: new ArrayBuffer(0), sb: new SharedArrayBuffer(0), d: new DataView(new ArrayBuffer(0)) }],
+    ['TypedArray 与 Buffer 按自有可枚举属性输出', { u: new Uint8Array([1, 2]), b: Buffer.from([3, 4]) }],
     ['空对象、空数组与空 Map / Set', { o: {}, a: [], m: new Map(), s: new Set(), n: Object.create(null) }],
+    ['自定义 Symbol.toStringTag 的普通对象', { [Symbol.toStringTag]: 'Map' }],
+    ['自定义 Symbol.toStringTag 为 Error 的普通对象', Object.defineProperty({}, Symbol.toStringTag, { value: 'Error' })],
+    ['只有 Map.prototype 链没有内部槽的对象', Object.create(Map.prototype)],
+    ['只有 DataView.prototype 链没有内部槽的对象', Object.create(DataView.prototype)],
+    ['影子化 @@toStringTag 的装箱 Number / String / Boolean', [
+      withOwn(Object(5), Symbol.toStringTag, 'Object'),
+      withOwn(Object('x'), Symbol.toStringTag, 'Object'),
+      withOwn(Object(false), Symbol.toStringTag, 'Object'),
+    ]],
+    ['RegExp.prototype 自身', RegExp.prototype],
+    ['空 Map / Set 改写 size', { m: withOwn(new Map(), 'size', 5), s: withOwn(new Set(), 'size', 5) }],
+    ['零字节缓冲区改写 byteLength', {
+      b: withOwn(new ArrayBuffer(0), 'byteLength', 5),
+      d: withOwn(new DataView(new ArrayBuffer(0)), 'byteLength', 5),
+    }],
+    ['空 Map / Set 与零字节缓冲区影子化 @@toStringTag', {
+      m: withOwn(new Map(), Symbol.toStringTag, 'Object'),
+      s: withOwn(new Set(), Symbol.toStringTag, 'Object'),
+      b: withOwn(new ArrayBuffer(0), Symbol.toStringTag, 'Object'),
+    }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -238,6 +277,37 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
 
   it.each(cases)('%s', async (_, value) => {
     expect(await wireOf(value)).toBe(JSON.stringify(value));
+  });
+
+  it('数组长度进入遍历时读一次，与 JSON.stringify 逐字节相等', async () => {
+    const growing = (): unknown[] => {
+      const a: unknown[] = [0];
+      Object.defineProperty(a, 0, {
+        get() {
+          a.length = 100;
+          return 1;
+        },
+        enumerable: true,
+        configurable: true,
+      });
+      return a;
+    };
+    expect(await wireOf({ v: growing() })).toBe(JSON.stringify({ v: growing() }));
+    expect(await wireOf({ v: growing() })).toBe('{"v":[1]}');
+
+    let reads = 0;
+    const trapped = (): unknown =>
+      new Proxy([1, 2], {
+        get(target, key, receiver) {
+          if (key === 'length') return ++reads === 1 ? 1 : 2;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    reads = 0;
+    const ours = await wireOf({ v: trapped() });
+    reads = 0;
+    expect(ours).toBe(JSON.stringify({ v: trapped() }));
+    expect(ours).toBe('{"v":[1]}');
   });
 });
 
@@ -307,6 +377,22 @@ describe('不可编码的值', () => {
     ['DataView', { d: new DataView(new ArrayBuffer(8)) }, HIDDEN('DataView')],
     ['跨 realm 的 Map', runInNewContext('({ m: new Map([[1, 2]]) })'), HIDDEN('Map')],
     ['跨 realm 的 Error', runInNewContext('({ e: new Error("x") })'), HIDDEN('Error')],
+    ['影子化 size 的非空 Map', { m: withOwn(new Map([[1, 2]]), 'size', 0) }, HIDDEN('Map')],
+    ['影子化 size 的非空 Set', { s: withOwn(new Set([1]), 'size', 0) }, HIDDEN('Set')],
+    ['影子化 byteLength 的 ArrayBuffer', { b: withOwn(new ArrayBuffer(8), 'byteLength', 0) }, HIDDEN('ArrayBuffer')],
+    ['影子化 byteLength 的 SharedArrayBuffer', { b: withOwn(new SharedArrayBuffer(8), 'byteLength', 0) }, HIDDEN('SharedArrayBuffer')],
+    ['影子化 byteLength 的 DataView', { d: withOwn(new DataView(new ArrayBuffer(8)), 'byteLength', 0) }, HIDDEN('DataView')],
+    ['影子化 @@toStringTag 的非空 Map', { m: withOwn(new Map([[1, 2]]), Symbol.toStringTag, 'Object') }, HIDDEN('Map')],
+    ['影子化 @@toStringTag 的非空 Set', { s: withOwn(new Set([1]), Symbol.toStringTag, 'Object') }, HIDDEN('Set')],
+    ['影子化 @@toStringTag 的 ArrayBuffer', { b: withOwn(new ArrayBuffer(8), Symbol.toStringTag, 'Object') }, HIDDEN('ArrayBuffer')],
+    ['影子化 @@toStringTag 的 SharedArrayBuffer', { b: withOwn(new SharedArrayBuffer(8), Symbol.toStringTag, 'Object') }, HIDDEN('SharedArrayBuffer')],
+    ['影子化 @@toStringTag 的 DataView', { d: withOwn(new DataView(new ArrayBuffer(8)), Symbol.toStringTag, 'Object') }, HIDDEN('DataView')],
+    ['影子化 @@toStringTag 的 RegExp', { r: withOwn(/x/g, Symbol.toStringTag, 'Object') }, HIDDEN('RegExp')],
+    ['影子化 @@toStringTag 的 Error', { e: withOwn(new Error('x'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
+    ['影子化 @@toStringTag 的 WeakMap', { w: withOwn(new WeakMap(), Symbol.toStringTag, 'Object') }, HIDDEN('WeakMap')],
+    ['影子化 @@toStringTag 的 WeakSet', { w: withOwn(new WeakSet(), Symbol.toStringTag, 'Object') }, HIDDEN('WeakSet')],
+    ['影子化 @@toStringTag 的 Promise', { p: withOwn(Promise.resolve(1), Symbol.toStringTag, 'Object') }, HIDDEN('Promise')],
+    ['已分离缓冲区上的 DataView', { d: detachedDataView() }, HIDDEN('DataView')],
   ];
 
   it.each(cases)('%s → 配置类错误，且不签名、不联网', async (_, body, message) => {
@@ -347,5 +433,20 @@ describe('不可编码的值', () => {
       message: `${FAILED}tj`,
       cause: boom,
     });
+  });
+});
+
+describe('运行环境', () => {
+  it('无 SharedArrayBuffer 的环境下模块可加载，带影子标签的普通对象仍走 {}', async () => {
+    vi.stubGlobal('SharedArrayBuffer', undefined);
+    vi.resetModules();
+    try {
+      const { encodeJsonBody } = await import('../src/jsonBody');
+      expect(encodeJsonBody({ a: 1 })).toBe('{"a":1}');
+      expect(encodeJsonBody(withOwn({ a: 1 }, Symbol.toStringTag, 'Object'))).toBe('{"a":1}');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });
