@@ -51,7 +51,7 @@ const client = new WopClient({
 });
 
 // L0 明文请求 + 自动验签解密响应
-const resp = await client.send('POST', '/v1/order/create', JSON.stringify({ amount: 100 }));
+const resp = await client.send('POST', '/v1/order/create', { amount: 100 }); // 对象自动 JSON 编码
 if (resp.ok) {
   console.log(resp.plaintext);         // 已验签 + 已解密的响应明文
 }
@@ -74,8 +74,10 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0：仅签名，body 明文上送
+// body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地 JSON.stringify 为 UTF-8 JSON
+// 无 body：省略、undefined、null、""（JS 调用方）——digest 头随之缺席（D2）
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
-// draft.headers → 自行携带发送；draft.wireBody → 原 body
+// draft.headers → 自行携带发送；draft.wireBody → 归一后的 wire 字符串
 
 // L2：全文数字信封（AES-256-GCM + RSA-OAEP 包 DEK）
 const draftL2 = await client.buildRequest('POST', '/v1/order/create', body, { level: 'L2' });
@@ -89,6 +91,8 @@ const draftGet = await client.buildRequest('GET', '/v1/order/query');
 import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
+
+> **DTO 编码边界**：SDK 调用平台 `JSON.stringify`，不额外校验。`Map` / `Set` 没有可枚举自有属性，编码为 `{}`；`NaN` / `Infinity` 编码为 `null`；值为 `undefined` 的属性被丢弃。需要精确控制报文时，请自行 `JSON.stringify` 后以字符串传入（字符串按原文直发）。
 
 ## ISV 子商户身份（可选，D-13）
 

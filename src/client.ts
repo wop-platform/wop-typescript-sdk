@@ -199,6 +199,19 @@ function resolveSubMchId(raw: string | undefined): string | null {
   return trimmed;
 }
 
+function normalizeBody(body: string | object | null | undefined): string | undefined {
+  if (body === undefined || body === null || body === '') return undefined;
+  if (typeof body === 'string') return body;
+  let encoded: string | undefined;
+  try {
+    encoded = JSON.stringify(body);
+  } catch (e) {
+    throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'configuration', e);
+  }
+  if (encoded === undefined) throw new WopError('请求体不可序列化为 JSON（函数或 symbol）', 'configuration');
+  return encoded;
+}
+
 /** 签名 base64url 定长（字符）→ 解码字节定长（§3.3①：2048→256B，3072→384B，4096→512B） */
 const SIGNATURE_RAW_LENGTH: Record<AlgorithmSuite['signatureB64uLength'], number> = {
   342: 256,
@@ -316,12 +329,13 @@ export class WopClient {
   async buildRequest(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<RequestDraft> {
     const level = options.level ?? 'L0';
     const expired = options.expiredSeconds ?? this.config.expiredSeconds!;
-    const hasBody = body !== undefined && body !== '';
+    const normalizedBody = normalizeBody(body);
+    const hasBody = normalizedBody !== undefined;
 
     validateApiPath(path);
     // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
@@ -329,7 +343,7 @@ export class WopClient {
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
     if (level === 'L2' && !hasBody) {
-      throw new WopError('L2 加密需要非空 body', 'parse');
+      throw new WopError('L2 加密需要非空 body', 'configuration');
     }
 
     // 1. 线上请求体与 L2 信封（§3.3②③/§6）：摘要对象 = wire 原始字节
@@ -347,7 +361,7 @@ export class WopClient {
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
       const iv = options.iv ?? (await randomBytes(12));
-      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(body!));
+      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(normalizedBody!));
       wireBody = JSON.stringify({ encrypted: toBase64Url(cipherTag) });
       const wrapped = await oaepWrap(
         this.platformPub,
@@ -355,7 +369,7 @@ export class WopClient {
       );
       headers['x-wop-encrypt'] = `L2;dek=${toBase64Url(wrapped)}`;
     } else {
-      wireBody = body ?? '';
+      wireBody = normalizedBody ?? '';
     }
     if (hasBody || level === 'L2') {
       headers['x-wop-content-digest'] = await computeDigestHeader(utf8Encode(wireBody));
@@ -412,7 +426,7 @@ export class WopClient {
   async execute(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<VerifyResult> {
     const serverRoot = this.resolvedServerRoot();
@@ -440,7 +454,7 @@ export class WopClient {
   async send(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<SendResult> {
     const serverRoot = this.resolvedServerRoot();
