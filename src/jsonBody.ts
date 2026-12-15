@@ -19,8 +19,9 @@ function pad(value: number, width: number): string {
   return String(value).padStart(width, '0');
 }
 
-function formatDateTime(date: Date): string {
-  const wallClock = new Date(date.getTime() + UTC8_OFFSET_MS);
+/** 时间点取内建槽：实例上改写的 getTime 不生效，与 `JSON.stringify` 同 */
+function formatDateTime(date: unknown): string {
+  const wallClock = new Date(Date.prototype.getTime.call(date) + UTC8_OFFSET_MS);
   const year = wallClock.getUTCFullYear();
   if (!(year >= 0 && year <= 9999)) {
     throw new TypeError('Date 无效或年份超出 0000–9999，无法按 yyyy-MM-dd HH:mm:ss 编码');
@@ -31,19 +32,36 @@ function formatDateTime(date: Date): string {
   return millis === 0 ? `${day} ${time}` : `${day} ${time}.${pad(millis, 3)}`;
 }
 
+const objectTag = Object.prototype.toString;
+const STOCK_TOJSON_SOURCE = Function.prototype.toString.call(Date.prototype.toJSON);
+
+/** 跨 realm（vm、iframe）的内置对象不满足 instanceof，按内置标签识别 */
+function tagged(value: unknown, tag: string): boolean {
+  return objectTag.call(value) === `[object ${tag}]`;
+}
+
+/**
+ * 内建 Date.toJSON 的判定：同 realm 比引用；跨 realm 引用不同源，比原生函数的源码文本。
+ * 改写了 toJSON 的子类与实例，函数源码不是原生文本，以改写为准。
+ */
+function hasStockToJSON(value: unknown, toJSON: Function): boolean {
+  const stock = toJSON === Date.prototype.toJSON || Function.prototype.toString.call(toJSON) === STOCK_TOJSON_SOURCE;
+  return stock && (value instanceof Date || tagged(value, 'Date'));
+}
+
 /** 与 `JSON.stringify` 同：装箱 Number / String 的 valueOf、toString 改写生效，Boolean 只取内部槽 */
 function unbox(value: unknown): unknown {
-  if (value instanceof Number) return Number(value);
-  if (value instanceof String) return String(value);
-  if (value instanceof Boolean) return Boolean.prototype.valueOf.call(value);
-  if (value instanceof BigInt) return BigInt.prototype.valueOf.call(value);
+  if (value instanceof Number || tagged(value, 'Number')) return Number(value);
+  if (value instanceof String || tagged(value, 'String')) return String(value);
+  if (value instanceof Boolean || tagged(value, 'Boolean')) return Boolean.prototype.valueOf.call(value);
+  if (value instanceof BigInt || tagged(value, 'BigInt')) return BigInt.prototype.valueOf.call(value);
   return value;
 }
 
 function visitProperty(value: unknown, key: string, ancestors: Set<object>): JsonValue | typeof OMITTED {
   const toJSON = (value as { toJSON?: unknown } | null | undefined)?.toJSON;
   if (typeof toJSON === 'function') {
-    if (value instanceof Date && toJSON === Date.prototype.toJSON) return formatDateTime(value);
+    if (hasStockToJSON(value, toJSON)) return formatDateTime(value);
     value = toJSON.call(value, key);
   }
   return visitValue(value, ancestors);

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { WopClient } from '../src/client';
 import { WopError } from '../src/error';
 import { aesGcmDecrypt, oaepUnwrap, rsaSign } from '../src/crypto';
@@ -68,6 +69,7 @@ const DATE_VECTORS = [
   { id: '年份上界 9999', at: new Date('9999-12-31T15:59:59.999Z'), expected: '{"at":"9999-12-31 23:59:59.999"}' },
   { id: '纪元', at: new Date(0), expected: '{"at":"1970-01-01 08:00:00"}' },
   { id: '纪元前 1 毫秒', at: new Date(-1), expected: '{"at":"1970-01-01 07:59:59.999"}' },
+  { id: '跨 realm 的 Date', at: runInNewContext('new Date("2026-12-15T09:00:00.123Z")'), expected: '{"at":"2026-12-15 17:00:00.123"}' },
 ];
 
 describe.each<[string, number]>([
@@ -114,6 +116,16 @@ describe('Date 的其他落点', () => {
 
   it('改写了 toJSON 的 Date 以 toJSON 为准', async () => {
     expect(await wireOf({ at: new CustomStamp('2026-12-15T09:00:00Z') })).toBe('{"at":"custom"}');
+  });
+
+  it('跨 realm 的 Date 子类改写了 toJSON，以 toJSON 为准', async () => {
+    const at = runInNewContext('class D extends Date { toJSON() { return "other-realm" } }; new D(0)');
+    expect(await wireOf({ at })).toBe('{"at":"other-realm"}');
+  });
+
+  it('实例上改写的 getTime 不生效，时间点取内建槽', async () => {
+    const at = Object.assign(new Date('2026-12-15T09:00:00Z'), { getTime: () => 0 });
+    expect(await wireOf({ at })).toBe('{"at":"2026-12-15 17:00:00"}');
   });
 
   it('toJSON 已不是内建函数的 Date 按普通对象展开，toJSON 返回的 Date 同样如此', async () => {
@@ -181,15 +193,16 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['toJSON 收到属性名与下标', { a: { toJSON: (key: string) => key }, b: [{ toJSON: (key: string) => key }] }],
     ['toJSON 返回 this', { x: 1, toJSON() { return this; } }],
     ['非函数的 toJSON 按普通属性序列化', { toJSON: 5 }],
-    ['装箱的 Number / String / Boolean', [new Number(5), new String('a"b'), new Boolean(false)]],
-    ['装箱值的自有可枚举属性被忽略', Object.assign(new Number(5), { extra: 7 })],
+    ['装箱的 Number / String / Boolean', [Object(5), Object('a"b'), Object(false)]],
+    ['装箱值的自有可枚举属性被忽略', Object.assign(Object(5), { extra: 7 })],
     ['装箱值的 valueOf / toString 改写', [
-      Object.assign(new Number(5), { valueOf: () => 9 }),
-      Object.assign(new Number(5), { valueOf: null, toString: () => 3 }),
-      Object.assign(new String('a'), { toString: () => 'b' }),
-      Object.assign(new Boolean(false), { valueOf: () => true }),
+      Object.assign(Object(5), { valueOf: () => 9 }),
+      Object.assign(Object(5), { valueOf: null, toString: () => 3 }),
+      Object.assign(Object('a'), { toString: () => 'b' }),
+      Object.assign(Object(false), { valueOf: () => true }),
     ]],
     ['装箱的 Symbol', Object(Symbol('s'))],
+    ['跨 realm 的装箱值', runInNewContext('[new Number(5), new String("x"), new Boolean(false)]')],
     ['unicode 与控制字符', { s: '\u{1F600}\b\f\n\r\t\u0000\u001f\u007f\u2028\u2029é', lone: '\ud800', q: '"\\/' }],
     ['整数键顺序', { b: 1, 2: 'two', 1: 'one', a: 2, 10: 'ten' }],
     ['null 原型对象', Object.assign(Object.create(null), { x: 1 })],
@@ -229,12 +242,13 @@ describe('不可编码的值', () => {
     ['V12 +Infinity', { amount: Infinity }, NON_FINITE],
     ['V12 -Infinity', { amount: -Infinity }, NON_FINITE],
     ['数组内的 NaN', [1, [NaN]], NON_FINITE],
-    ['装箱的 NaN', new Number(NaN), NON_FINITE],
+    ['装箱的 NaN', Object(NaN), NON_FINITE],
     ['toJSON 返回的 NaN', { toJSON: () => NaN }, NON_FINITE],
     ['JS 调用方传顶层 NaN', NaN, NON_FINITE],
     ['V14 bigint', { amount: 10n }, BIGINT],
     ['数组内的 bigint', [1, 10n], BIGINT],
     ['装箱的 bigint', Object(10n), BIGINT],
+    ['跨 realm 的装箱 bigint', runInNewContext('Object(10n)'), BIGINT],
     ['toJSON 返回的 bigint', { toJSON: () => 10n }, BIGINT],
     ['循环引用的对象', objectCycle, CYCLE],
     ['循环引用的数组', arrayCycle, CYCLE],

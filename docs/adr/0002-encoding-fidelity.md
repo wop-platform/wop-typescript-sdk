@@ -33,7 +33,9 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 
 子类或实例改写 `toJSON` 的以 `toJSON` 为准。`toJSON` 返回的 `Date` 不再二次走 `toJSON`，按普通对象 `{}` 展开，与 `JSON.stringify` 同。`toJSON` 已不是函数（如实例上置为 `undefined`）的 `Date` 同样按普通对象展开。
 
-JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。跨 realm 的 `Date` 不满足 `instanceof Date`，走其 `toJSON` 原样（ISO 串），这是接受的边界。
+JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。
+
+跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：装箱值与 `Date` 退而按 `Object.prototype.toString` 的内置标签识别，同 realm 仍由 `instanceof` 判定。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准。时间点经 `Date.prototype.getTime` 取内建槽，实例上改写的 `getTime` 不生效。伪造 `Symbol.toStringTag` 的对象：Boolean / BigInt / Date 经内部槽品牌校验抛 `TypeError`，Number / String 按 `ToNumber` / `ToString` 取值。
 
 无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份落在 0000–9999 之外抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
 
@@ -53,7 +55,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 82 个用例覆盖 V1–V6 与日期边界、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。变异测试 464 个变异体击杀 438（94.40%），`src/jsonBody.ts` 的 39 个变异体全部击杀。复跑命令：
+`tests/body-encoding.spec.ts` 的 87 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date` 与装箱值、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。变异测试 466 个变异体击杀 440（94.42%），`src/jsonBody.ts` 的 39 个变异体全部击杀。复跑命令：
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts
