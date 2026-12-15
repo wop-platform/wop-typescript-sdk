@@ -348,7 +348,7 @@ export class WopClient {
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
     if (level === 'L2' && !hasBody) {
-      throw new WopError('L2 加密需要非空 body', 'parse');
+      throw new WopError('L2 加密需要非空 body', 'configuration');
     }
 
     // 1. 线上请求体与 L2 信封（§3.3②③/§6）：摘要对象 = wire 原始字节

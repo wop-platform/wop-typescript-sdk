@@ -91,6 +91,17 @@ describe('请求体 DTO 归一化', () => {
     }
   });
 
+  it('L2 + 无 body（undefined / "" / null）构造即拒，抛 configuration 类 WopError（O5）', async () => {
+    const client = makeClient();
+    for (const body of [undefined, '', null as unknown as undefined]) {
+      await expect(client.buildRequest('POST', '/p', body, { level: 'L2' })).rejects.toMatchObject({
+        name: 'WopError',
+        category: 'configuration',
+        message: 'L2 加密需要非空 body',
+      });
+    }
+  });
+
   it('循环引用抛既有本地 WopError，且不触网', async () => {
     const circular: Record<string, unknown> = { name: 'loop' };
     circular.self = circular;
