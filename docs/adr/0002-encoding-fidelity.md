@@ -21,6 +21,7 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 除 Date 与不可编码值外，预遍历产物 `JSON.stringify` 后与直接 `JSON.stringify(原值)` 逐字节相等，差分用例钉住：
 
 - 自有可枚举字符串键，键顺序沿用 JS 属性顺序；数组非下标属性与 symbol 键忽略；
+- 数组长度在进入遍历时读一次（`LengthOfArrayLike`），getter 或 `Proxy` 陷阱在读取元素时改动 `length` 不改变遍历次数；
 - `toJSON` 在每个属性位只调用一次并传入属性名；其返回的对象不再二次调用 `toJSON`；
 - 装箱的 `Number` / `String` 走 `ToNumber` / `ToString`（`valueOf` / `toString` 改写生效），`Boolean` 取内部槽，装箱 `BigInt` / `Symbol` 报错；装箱值的自有可枚举属性忽略；
 - 数组空洞与 `undefined` 元素落 `null`，对象内 `undefined` 属性省略；顶层 `undefined` / `null` / `""` 归无 body；
@@ -36,21 +37,21 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 
 JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。
 
-跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：装箱值与 `Date` 退而按 `Object.prototype.toString` 的内置标签识别，同 realm 仍由 `instanceof` 判定。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准。时间点经 `Date.prototype.getTime` 取内建槽，实例上改写的 `getTime` 不生效。伪造 `Symbol.toStringTag` 的对象：Boolean / BigInt / Symbol / Date 经内部槽品牌校验抛 `TypeError`，Number / String 按 `ToNumber` / `ToString` 取值，RegExp / Promise / Error / WeakMap / WeakSet 按伪造的标签报错。
+跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：内置类型统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性与自有 `Symbol.toStringTag` 影子影响。没有内部槽探针的 `Error` / `DOMException` / `Promise` 在无自有 `Symbol.toStringTag` 影子时按 `Object.prototype.toString` 的内置标签识别，有影子时同 realm 退到 `instanceof`。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
 
 无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份不在 0001–9999 抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
 
 ### 不可编码值是本地 `configuration` 类错误
 
-`NaN` / `±Infinity`、`BigInt`（含装箱）、`function` 与 `symbol` 值（任意嵌套位置，含装箱 symbol 与 `toJSON` 返回值）、循环引用（祖先路径重现；共享引用合法）、内容只在内部状态的内置对象、无效或超界日期，以及 getter / `toJSON` 抛出的异常，都在构造请求时、签名与任何网络 IO 之前抛 `WopError(..., 'configuration')`。`src/jsonBody.ts` 抛 `TypeError` 或透传调用方异常，`normalizeBody` 既有 `catch` 统一包成 `WopError` 并保留 cause；顶层 `toJSON` 返回 `undefined` 仍走 `encoded === undefined` 分支。
+`NaN` / `±Infinity`、`BigInt`（含装箱）、`function` 与 `symbol` 值（任意嵌套位置，含装箱 symbol 与 `toJSON` 返回值）、循环引用（祖先路径重现；共享引用合法）、内容只在内部状态的内置对象、无效或超界日期，以及 getter / `toJSON` 抛出的异常，都在构造请求时、签名与任何网络 IO 之前抛 `WopError(..., 'configuration')`。`src/jsonBody.ts` 抛 `TypeError` 或透传调用方异常，`normalizeBody` 既有 `catch` 统一包成 `WopError` 并保留 cause；顶层 `toJSON` 返回 `undefined` 视为不可编码（与 `body=null` 归无 body 区分），走 `encoded === undefined` 分支抛 `configuration`，因调用方显式提供了 `toJSON` 却未给出 body。
 
 文案给出改法：`BigInt` 与内置容器提示改用 string、转成普通对象 / 数组或先自行序列化，`function` / `symbol` 提示移除该值或改用 string。
 
 ### 内容只在内部状态的内置对象
 
-`Map` / `Set`（非空）、`ArrayBuffer` / `SharedArrayBuffer` / `DataView`（字节数非零）、`WeakMap` / `WeakSet`（不可枚举，判不了空集）、`RegExp`、`Error` 及其子类（含 `DOMException`）、`Promise` 的内容不经自有可枚举属性暴露，`JSON.stringify` 把它们静默编成 `{}`。预遍历按 `Object.prototype.toString` 的内置标签识别并抛 `TypeError`，跨 realm 同样成立；空 `Map` / `Set` 与零字节缓冲区的 `{}` 是忠实表示，放行。`TypedArray` 与 `Buffer` 经自有可枚举属性输出，不在其列。
+`Map` / `Set`（非空）、`ArrayBuffer` / `SharedArrayBuffer` / `DataView`（字节数非零）、`WeakMap` / `WeakSet`（不可枚举，判不了空集）、`RegExp`、`Error` 及其子类（含 `DOMException`）、`Promise` 的内容不经自有可枚举属性暴露，`JSON.stringify` 把它们静默编成 `{}`。预遍历按内部槽探针识别并抛 `TypeError`，跨 realm 同样成立；实例上改写的 `size` / `byteLength` 与自有 `Symbol.toStringTag` 影子不改变判定。空 `Map` / `Set` 与零字节缓冲区的 `{}` 是忠实表示，放行。`TypedArray` 与 `Buffer` 经自有可枚举属性输出，不在其列。
 
-判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
+判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`；自有 `Symbol.toStringTag` 影子的跨 realm `Error` / `Promise` 没有内部槽探针可查，同样编码为 `{}`。
 
 ### JS 数值限制（O6.6）
 
@@ -62,7 +63,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 117 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 485 tests；覆盖率 Stmts 99.88% / Branch 99.19% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 471 个变异体击杀 445（94.48%，门禁 90%），`src/jsonBody.ts` 的 44 个变异体 0 存活。
+`tests/body-encoding.spec.ts` 的 146 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 514 tests；覆盖率 Stmts 99.89% / Branch 99.23% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 489 个变异体击杀 463（94.68%，门禁 90%），`src/jsonBody.ts` 0 存活。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts
