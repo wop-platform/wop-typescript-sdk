@@ -1,6 +1,6 @@
 import { loadDefault } from './config/loader';
 import type { HttpClientSettings, WopSdkConfig } from './config/types';
-import { maskConfigForLog, DEFAULT_READ_TIMEOUT } from './config/types';
+import { maskConfigForLog, DEFAULT_MAX_RETRY_COUNT, DEFAULT_READ_TIMEOUT } from './config/types';
 import { joinUrl, validateApiPath } from './config/url';
 import { WopError, SIGNATURE_FAILED, DECRYPT_FAILED } from './error';
 import { WopGatewayResponseError } from './gatewayResponseError';
@@ -23,7 +23,7 @@ import {
 import { buildDekPayload, parseDekPayload } from './envelope';
 import { toHex, toBase64Url, fromBase64Url, utf8Encode, utf8Decode } from './encode';
 import type { Bytes } from './encode';
-import type { Transport } from './transport/types';
+import type { Transport, TransportResponse } from './transport/types';
 import { FetchTransport } from './transport/fetch';
 
 /** 客户端配置：商户身份、算法套件、密钥材料与网关地址 */
@@ -443,12 +443,7 @@ export class WopClient {
     }
     const transport = this.ensureTransport();
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await transport.send({
-      method: draft.method,
-      url: joinUrl(serverRoot, path),
-      headers: draft.headers,
-      body: draft.wireBody,
-    });
+    const resp = await this.sendWithFailover(serverRoot, draft, transport);
     if (resp.status < 200 || resp.status >= 300) {
       throw new WopGatewayResponseError(resp.status, resp.body);
     }
@@ -471,17 +466,69 @@ export class WopClient {
     }
     const transport = this.ensureTransport();
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await transport.send({
-      method: draft.method,
-      url: joinUrl(serverRoot, path),
-      headers: draft.headers,
-      body: draft.wireBody,
-    });
+    const resp = await this.sendWithFailover(serverRoot, draft, transport);
     if (resp.headers['x-wop-sign'] !== undefined) {
       const verified = await this.verifyResponse(resp.headers, resp.body, draft.path);
       return { ...verified, status: resp.status, headers: resp.headers, body: resp.body };
     }
     return { ok: resp.status >= 200 && resp.status < 300, status: resp.status, headers: resp.headers, body: resp.body };
+  }
+
+  /** Failover 候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。 */
+  private failoverCandidates(primary: string): string[] {
+    const seen = new Set<string>();
+    for (const root of [primary, ...(this.config.backupServerRoots ?? [])]) {
+      if (root) seen.add(root);
+    }
+    return [...seen];
+  }
+
+  /**
+   * 按候选集投递，仅在 **pre-send 失败**时切下一台（§7.3/K4）。
+   * <p>
+   * 签名覆盖的是 path 而非 host，故同一份 draft 可投递到任意候选网关，重试不改变签名语义。
+   * 读超时（body 已发出）、HTTP 状态码、协议类错误一律不重试——非幂等 POST 重复提交风险。
+   */
+  private async sendWithFailover(
+    primary: string,
+    draft: RequestDraft,
+    transport: Transport,
+  ): Promise<TransportResponse> {
+    const candidates = this.failoverCandidates(primary);
+    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
+    const maxAttempts = 1 + Math.min(maxRetryCount, Math.max(0, candidates.length - 1));
+    let last: unknown;
+    let attempted = 0;
+    for (const root of candidates) {
+      if (attempted >= maxAttempts) break;
+      attempted++;
+      try {
+        return await transport.send({
+          method: draft.method,
+          url: joinUrl(root, draft.path),
+          headers: draft.headers,
+          body: draft.wireBody,
+        });
+      } catch (e) {
+        if (!isPreSendFailure(e)) throw e;
+        last = e;
+      }
+    }
+    throw this.exhaustedError(last, attempted, candidates.length, maxRetryCount);
+  }
+
+  /** K22：耗尽消息区分「全部候选已尝试」与「达重试上限」。 */
+  private exhaustedError(
+    cause: unknown,
+    attempted: number,
+    candidateCount: number,
+    maxRetryCount: number,
+  ): WopError {
+    const message =
+      attempted < candidateCount
+        ? `网关地址不可用（已尝试 ${attempted} 个，已达重试上限 ${maxRetryCount}）`
+        : `全部网关地址不可用（已尝试 ${attempted} 个）`;
+    return new WopError(message, 'system', cause);
   }
 
   private resolvedServerRoot(): string | undefined {
@@ -660,6 +707,36 @@ export class WopClient {
     }
     return this.transport;
   }
+}
+
+/**
+ * pre-send 失败判定（§7.3/K4）：仅连接阶段失败可切换备用网关。
+ * <p>
+ * 沿 cause 链查 Node/undici 错误码——连接被拒 / DNS 解析失败 / 主机或网络不可达。
+ * 超时（`TimeoutError`、`AbortError`）**一律不重试**：fetch 无法区分连接超时与读超时，
+ * 而读超时意味着 body 已发出，重试会造成非幂等 POST 重复提交。浏览器环境无错误码，
+ * 按不可重试处理（fail-safe）。
+ */
+function isPreSendFailure(e: unknown): boolean {
+  const retryableCodes = new Set([
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+  ]);
+  let current: unknown = e;
+  for (let depth = 0; current != null && depth < 8; depth++) {
+    const candidate = current as { code?: unknown; name?: unknown; cause?: unknown };
+    if (candidate.name === 'TimeoutError' || candidate.name === 'AbortError') {
+      return false;
+    }
+    if (typeof candidate.code === 'string' && retryableCodes.has(candidate.code)) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
 }
 
 /** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */
