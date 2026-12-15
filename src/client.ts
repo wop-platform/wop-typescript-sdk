@@ -199,6 +199,24 @@ function resolveSubMchId(raw: string | undefined): string | null {
   return trimmed;
 }
 
+/**
+ * 请求体归一化：undefined/"" → 无 body；string → 原文（不包裹 JSON 引号）；
+ * 其余 DTO 对象 → JSON.stringify 结果（UTF-8 字符串）。序列化失败抛本地 WopError。
+ */
+function normalizeBody(body: string | object | undefined): string | undefined {
+  if (body === undefined || body === '') return undefined;
+  if (typeof body === 'string') return body;
+  try {
+    const encoded = JSON.stringify(body);
+    if (encoded === undefined) {
+      throw new TypeError(`不可序列化的值类型：${typeof body}`);
+    }
+    return encoded;
+  } catch (e) {
+    throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'parse', e);
+  }
+}
+
 /** 签名 base64url 定长（字符）→ 解码字节定长（§3.3①：2048→256B，3072→384B，4096→512B） */
 const SIGNATURE_RAW_LENGTH: Record<AlgorithmSuite['signatureB64uLength'], number> = {
   342: 256,
@@ -316,12 +334,13 @@ export class WopClient {
   async buildRequest(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<RequestDraft> {
     const level = options.level ?? 'L0';
     const expired = options.expiredSeconds ?? this.config.expiredSeconds!;
-    const hasBody = body !== undefined && body !== '';
+    const normalizedBody = normalizeBody(body);
+    const hasBody = normalizedBody !== undefined;
 
     validateApiPath(path);
     // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
@@ -347,7 +366,7 @@ export class WopClient {
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
       const iv = options.iv ?? (await randomBytes(12));
-      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(body!));
+      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(normalizedBody!));
       wireBody = JSON.stringify({ encrypted: toBase64Url(cipherTag) });
       const wrapped = await oaepWrap(
         this.platformPub,
@@ -355,7 +374,7 @@ export class WopClient {
       );
       headers['x-wop-encrypt'] = `L2;dek=${toBase64Url(wrapped)}`;
     } else {
-      wireBody = body ?? '';
+      wireBody = normalizedBody ?? '';
     }
     if (hasBody || level === 'L2') {
       headers['x-wop-content-digest'] = await computeDigestHeader(utf8Encode(wireBody));
@@ -412,7 +431,7 @@ export class WopClient {
   async execute(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<VerifyResult> {
     const serverRoot = this.resolvedServerRoot();
@@ -440,7 +459,7 @@ export class WopClient {
   async send(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<SendResult> {
     const serverRoot = this.resolvedServerRoot();

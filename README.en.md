@@ -49,7 +49,7 @@ const client = new WopClient({
 });
 
 // L0 plaintext request + automatic response verification/decryption
-const resp = await client.send('POST', '/v1/order/create', JSON.stringify({ amount: 100 }));
+const resp = await client.send('POST', '/v1/order/create', { amount: 100 }); // objects are JSON-encoded for you
 if (resp.ok) {
   console.log(resp.plaintext);         // verified + decrypted response plaintext
 }
@@ -72,8 +72,9 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0: signature only, body sent in plaintext
+// body: strings are sent verbatim; objects / arrays / class instances are JSON.stringify'd locally (UTF-8)
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
-// draft.headers → send yourself; draft.wireBody → the original body
+// draft.headers → send yourself; draft.wireBody → the normalized wire string
 
 // L2: full digital envelope (AES-256-GCM + RSA-OAEP wrapped DEK)
 const draftL2 = await client.buildRequest('POST', '/v1/order/create', body, { level: 'L2' });

@@ -264,15 +264,15 @@ export function webcrypto(): Promise<Crypto>;
 // @public
 export class WopClient {
     constructor(config: WopConfig);
-    buildRequest(method: string, path: string, body?: string, options?: RequestOptions): Promise<RequestDraft>;
+    buildRequest(method: string, path: string, body?: string | object, options?: RequestOptions): Promise<RequestDraft>;
     // (undocumented)
     readonly config: WopConfig;
     static defaultClient(): WopClient;
-    execute(method: string, path: string, body?: string, options?: RequestOptions): Promise<VerifyResult>;
+    execute(method: string, path: string, body?: string | object, options?: RequestOptions): Promise<VerifyResult>;
     static fromConfig(config: WopSdkConfig | WopConfig): WopClient;
     static requestIdGenerator: () => Promise<string>;
     static resetDefault(): void;
-    send(method: string, path: string, body?: string, options?: RequestOptions): Promise<SendResult>;
+    send(method: string, path: string, body?: string | object, options?: RequestOptions): Promise<SendResult>;
     setTransport(transport: Transport): void;
     // (undocumented)
     readonly suite: AlgorithmSuite;

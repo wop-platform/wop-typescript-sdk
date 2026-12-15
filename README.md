@@ -51,7 +51,7 @@ const client = new WopClient({
 });
 
 // L0 明文请求 + 自动验签解密响应
-const resp = await client.send('POST', '/v1/order/create', JSON.stringify({ amount: 100 }));
+const resp = await client.send('POST', '/v1/order/create', { amount: 100 }); // 对象自动 JSON 编码
 if (resp.ok) {
   console.log(resp.plaintext);         // 已验签 + 已解密的响应明文
 }
@@ -74,8 +74,9 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0：仅签名，body 明文上送
+// body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地 JSON.stringify 为 UTF-8 JSON
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
-// draft.headers → 自行携带发送；draft.wireBody → 原 body
+// draft.headers → 自行携带发送；draft.wireBody → 归一后的 wire 字符串
 
 // L2：全文数字信封（AES-256-GCM + RSA-OAEP 包 DEK）
 const draftL2 = await client.buildRequest('POST', '/v1/order/create', body, { level: 'L2' });
