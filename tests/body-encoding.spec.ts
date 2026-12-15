@@ -65,7 +65,7 @@ const DATE_VECTORS = [
   { id: 'V6', at: new Date('2026-12-15T20:00:00Z'), expected: '{"at":"2026-12-16 04:00:00"}' },
   { id: '毫秒补零', at: new Date('2026-12-15T09:00:00.100Z'), expected: '{"at":"2026-12-15 17:00:00.100"}' },
   { id: '年份补零', at: new Date('0999-01-02T03:04:05.006Z'), expected: '{"at":"0999-01-02 11:04:05.006"}' },
-  { id: '年份下界 0000', at: new Date('0000-01-01T00:00:00Z'), expected: '{"at":"0000-01-01 08:00:00"}' },
+  { id: '年份下界 0001', at: new Date('0001-01-01T00:00:00+08:00'), expected: '{"at":"0001-01-01 00:00:00"}' },
   { id: '年份上界 9999', at: new Date('9999-12-31T15:59:59.999Z'), expected: '{"at":"9999-12-31 23:59:59.999"}' },
   { id: '纪元', at: new Date(0), expected: '{"at":"1970-01-01 08:00:00"}' },
   { id: '纪元前 1 毫秒', at: new Date(-1), expected: '{"at":"1970-01-01 07:59:59.999"}' },
@@ -128,10 +128,15 @@ describe('Date 的其他落点', () => {
     expect(await wireOf({ at })).toBe('{"at":"2026-12-15 17:00:00"}');
   });
 
-  it('toJSON 已不是内建函数的 Date 按普通对象展开，toJSON 返回的 Date 同样如此', async () => {
+  it('toJSON 返回的 Date 不再调钩子，按内部槽走平台形态', async () => {
+    expect(await wireOf({ at: { toJSON: () => new Date('2026-12-15T09:00:00.123Z') } })).toBe('{"at":"2026-12-15 17:00:00.123"}');
+    expect(await wireOf({ at: { toJSON: () => new CustomStamp(0) } })).toBe('{"at":"1970-01-01 08:00:00"}');
+    expect(await wireOf(runInNewContext('({ at: { toJSON: () => new Date(0) } })'))).toBe('{"at":"1970-01-01 08:00:00"}');
+  });
+
+  it('toJSON 不是函数的 Date 同样按内部槽输出', async () => {
     const detached = Object.assign(new Date(0), { toJSON: undefined });
-    expect(await wireOf({ at: detached })).toBe('{"at":{}}');
-    expect(await wireOf({ at: { toJSON: () => new Date(0) } })).toBe('{"at":{}}');
+    expect(await wireOf({ at: detached })).toBe('{"at":"1970-01-01 08:00:00"}');
   });
 
   it('L2 + Date：解出的明文即平台形态', async () => {
@@ -180,18 +185,30 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
       return { id: this.id };
     }
   }
+  class SelfToJson {
+    x = 1;
+    toJSON(): object {
+      return this;
+    }
+  }
   const shared = { n: 1 };
   const cases: Array<[string, unknown]> = [
     ['嵌套', { a: 1, b: [{ c: 'x' }, { d: [1, [2, [3]]] }], e: { f: { g: null } } }],
     ['稀疏数组', [, 1, , 2]],
     ['全空洞数组', new Array(3)],
-    ['undefined 与 function 成员', { u: undefined, f() {}, a: [undefined, function () {}, 1] }],
-    ['symbol 成员与 symbol 键', { [Symbol('k')]: 1, s: Symbol('s'), a: [Symbol('s')] }],
+    ['undefined 成员', { u: undefined, a: [undefined, 1] }],
+    ['class 实例的原型方法不入列', new (class Order {
+      id = 1;
+      total(): number {
+        return 1;
+      }
+    })()],
+    ['symbol 键', { [Symbol('k')]: 1, a: 1 }],
     ['toJSON 对象', new WithToJson()],
     ['toJSON 的返回值', [{ toJSON: () => 'raw' }, { toJSON: () => undefined }, [{ toJSON: () => undefined }]]],
     ['顶层 toJSON 收到空属性名', { toJSON: (key: string) => key }],
     ['toJSON 收到属性名与下标', { a: { toJSON: (key: string) => key }, b: [{ toJSON: (key: string) => key }] }],
-    ['toJSON 返回 this', { x: 1, toJSON() { return this; } }],
+    ['toJSON 返回 this', new SelfToJson()],
     ['非函数的 toJSON 按普通属性序列化', { toJSON: 5 }],
     ['装箱的 Number / String / Boolean', [Object(5), Object('a"b'), Object(false)]],
     ['装箱值的自有可枚举属性被忽略', Object.assign(Object(5), { extra: 7 })],
@@ -201,7 +218,6 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
       Object.assign(Object('a'), { toString: () => 'b' }),
       Object.assign(Object(false), { valueOf: () => true }),
     ]],
-    ['装箱的 Symbol', Object(Symbol('s'))],
     ['跨 realm 的装箱值', runInNewContext('[new Number(5), new String("x"), new Boolean(false)]')],
     ['unicode 与控制字符', { s: '\u{1F600}\b\f\n\r\t\u0000\u001f\u007f\u2028\u2029é', lone: '\ud800', q: '"\\/' }],
     ['整数键顺序', { b: 1, 2: 'two', 1: 'one', a: 2, 10: 'ten' }],
@@ -211,7 +227,7 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['getter', { get x() { return 1; }, y: 2 }],
     ['共享引用', { a: shared, b: shared, c: [shared, shared] }],
     ['数组非下标自有属性被忽略', Object.assign([1], { extra: 2 })],
-    ['Map / Set / RegExp / Error', { m: new Map([[1, 2]]), s: new Set([1]), r: /x/g, e: new Error('x') }],
+    ['零字节的 ArrayBuffer / SharedArrayBuffer / DataView', { b: new ArrayBuffer(0), sb: new SharedArrayBuffer(0), d: new DataView(new ArrayBuffer(0)) }],
     ['空对象、空数组与空 Map / Set', { o: {}, a: [], m: new Map(), s: new Set(), n: Object.create(null) }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
@@ -237,8 +253,12 @@ describe('不可编码的值', () => {
   const NON_FINITE = `${FAILED}NaN / Infinity 没有忠实的 JSON 表示`;
   const BIGINT = `${FAILED}BigInt 没有忠实的 JSON 表示：请改用 string，或先自行序列化后以 string 传 body`;
   const CYCLE = `${FAILED}循环引用`;
-  const DATE_RANGE = `${FAILED}Date 无效或年份超出 0000–9999，无法按 yyyy-MM-dd HH:mm:ss 编码`;
-  const UNPRINTABLE = '请求体不可序列化为 JSON（函数或 symbol）';
+  const DATE_RANGE = `${FAILED}Date 无效或年份不在 0001–9999，无法按 yyyy-MM-dd HH:mm:ss 编码`;
+  const OPAQUE = `${FAILED}函数或 symbol 没有忠实的 JSON 表示：请从 body 中移除该值，或改用 string`;
+  const HIDDEN = (type: string): string =>
+    `${FAILED}${type} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`;
+  const UNPRINTABLE = '请求体不可序列化为 JSON（顶层 toJSON 返回 undefined）';
+  class PayError extends Error {}
 
   const cases: Array<[string, unknown, string]> = [
     ['V12 NaN', { amount: NaN }, NON_FINITE],
@@ -257,11 +277,36 @@ describe('不可编码的值', () => {
     ['循环引用的数组', arrayCycle, CYCLE],
     ['经 toJSON 回到祖先', cycleRoot, CYCLE],
     ['无效 Date', new Date(NaN), DATE_RANGE],
+    ['年份 0', new Date('0000-12-15T00:00:00Z'), DATE_RANGE],
+    ['年份下界之前 1 毫秒', new Date('0000-12-31T15:59:59.999Z'), DATE_RANGE],
     ['年份 10000', new Date('+010000-01-01T00:00:00Z'), DATE_RANGE],
     ['Date 加 +08:00 偏移后溢出上界', new Date(8.64e15), DATE_RANGE],
     ['Date 下界之外', new Date(-8.64e15), DATE_RANGE],
-    ['顶层 function', () => 1, UNPRINTABLE],
-    ['JS 调用方传顶层 symbol', Symbol('s'), UNPRINTABLE],
+    ['字段值为函数', { f: () => 1 }, OPAQUE],
+    ['字段值为 symbol', { s: Symbol('s') }, OPAQUE],
+    ['数组元素是函数', [1, [() => 1]], OPAQUE],
+    ['数组元素是 symbol', [Symbol('s')], OPAQUE],
+    ['toJSON 返回函数', { a: { toJSON: () => () => 1 } }, OPAQUE],
+    ['toJSON 返回 symbol', { a: { toJSON: () => Symbol('s') } }, OPAQUE],
+    ['装箱的 symbol', { y: Object(Symbol('s')) }, OPAQUE],
+    ['跨 realm 的装箱 symbol', runInNewContext('({ y: Object(Symbol("s")) })'), OPAQUE],
+    ['顶层 function', () => 1, OPAQUE],
+    ['JS 调用方传顶层 symbol', Symbol('s'), OPAQUE],
+    ['顶层 toJSON 返回 undefined', { toJSON: () => undefined }, UNPRINTABLE],
+    ['非空 Map', { m: new Map([[1, 2]]) }, HIDDEN('Map')],
+    ['非空 Set', { s: new Set([1]) }, HIDDEN('Set')],
+    ['WeakMap', { w: new WeakMap() }, HIDDEN('WeakMap')],
+    ['WeakSet', { w: new WeakSet() }, HIDDEN('WeakSet')],
+    ['RegExp', { r: /x/g }, HIDDEN('RegExp')],
+    ['Error', { e: new Error('x') }, HIDDEN('Error')],
+    ['Error 子类', { e: new PayError('x') }, HIDDEN('Error')],
+    ['Error 子类 DOMException', { e: new DOMException('x', 'Error') }, HIDDEN('DOMException')],
+    ['Promise', { p: Promise.resolve(1) }, HIDDEN('Promise')],
+    ['ArrayBuffer', { b: new ArrayBuffer(8) }, HIDDEN('ArrayBuffer')],
+    ['SharedArrayBuffer', { b: new SharedArrayBuffer(8) }, HIDDEN('SharedArrayBuffer')],
+    ['DataView', { d: new DataView(new ArrayBuffer(8)) }, HIDDEN('DataView')],
+    ['跨 realm 的 Map', runInNewContext('({ m: new Map([[1, 2]]) })'), HIDDEN('Map')],
+    ['跨 realm 的 Error', runInNewContext('({ e: new Error("x") })'), HIDDEN('Error')],
   ];
 
   it.each(cases)('%s → 配置类错误，且不签名、不联网', async (_, body, message) => {
