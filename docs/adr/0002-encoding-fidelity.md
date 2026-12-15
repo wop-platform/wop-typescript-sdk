@@ -24,6 +24,7 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 - `toJSON` 在每个属性位只调用一次并传入属性名；其返回的对象不再二次调用 `toJSON`；
 - 装箱的 `Number` / `String` 走 `ToNumber` / `ToString`（`valueOf` / `toString` 改写生效），`Boolean` 取内部槽，装箱 `BigInt` 报错；装箱值的自有可枚举属性忽略；
 - 数组空洞与 `undefined` / `function` / `symbol` 元素落 `null`，对象内同值属性省略；顶层 `undefined` / `null` / `""` 归无 body；顶层 `function` / `symbol` 抛既有 `WopError`。
+- 没有任何可枚举自有属性的对象（`{}`、空 `Map` / `Set`、`Object.create(null)`）编码为 `{}`，空数组编码为 `[]`，均不报错。
 
 二进制浮点不经过 SDK 改写，保持平台最短往返表示（可以带指数）。
 
@@ -55,7 +56,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 87 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date` 与装箱值、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。变异测试 466 个变异体击杀 440（94.42%），`src/jsonBody.ts` 的 39 个变异体全部击杀。复跑命令：
+`tests/body-encoding.spec.ts` 的 91 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date` 与装箱值、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空对象与空数组、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。变异测试 466 个变异体击杀 440（94.42%），`src/jsonBody.ts` 的 39 个变异体全部击杀。复跑命令：
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts

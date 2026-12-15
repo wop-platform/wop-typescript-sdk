@@ -96,7 +96,7 @@ client.setTransport(new AxiosTransport());
 >
 > - `Date` 按 +08:00 墙钟输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零时追加 `.SSS`（毫秒，更细部分截断），与运行进程时区无关；纯日期请自行格式化为字符串。
 > - `NaN` / `Infinity`、`BigInt`、循环引用、无效或超出 0000–9999 年的 `Date` 在构造期抛 `configuration` 类 `WopError`（不签名、不联网）。
-> - 其余值同平台 `JSON.stringify`：`Map` / `Set` / `RegExp` / `Error` 没有可枚举自有属性，编码为 `{}`；值为 `undefined` / function / symbol 的属性被丢弃（数组内落 `null`）；二进制浮点保持最短往返表示。
+> - 其余值同平台 `JSON.stringify`：`Map` / `Set` / `RegExp` / `Error` 没有可枚举自有属性，编码为 `{}`；空对象编码为 `{}`、空数组编码为 `[]`，不报错；值为 `undefined` / function / symbol 的属性被丢弃（数组内落 `null`）；二进制浮点保持最短往返表示。
 > - **JS 数值限制**：`Number` 是双精度浮点，超过 2^53−1 的整数与固定小数位在进入 SDK 前已失真。需要精确数值时以 string 字段传入，或自行序列化后以字符串传 body（字符串按原文直发，不经 JSON 编码）。
 
 ## ISV 子商户身份（可选，D-13）

@@ -94,7 +94,7 @@ client.setTransport(new AxiosTransport());
 >
 > - `Date` renders the +08:00 wall clock as `yyyy-MM-dd HH:mm:ss`, appending `.SSS` (milliseconds; finer parts truncated) when sub-second is nonzero. Output does not depend on the process time zone; format pure dates as strings yourself.
 > - `NaN` / `Infinity`, `BigInt`, cyclic references, and invalid dates or years outside 0000–9999 throw a `configuration` `WopError` at build time (no signing, no network I/O).
-> - Everything else matches the platform `JSON.stringify`: `Map` / `Set` / `RegExp` / `Error` have no enumerable own properties and encode as `{}`; properties whose value is `undefined` / function / symbol are dropped (array entries become `null`); binary floats keep their shortest round-trip form.
+> - Everything else matches the platform `JSON.stringify`: `Map` / `Set` / `RegExp` / `Error` have no enumerable own properties and encode as `{}`; an empty object encodes as `{}` and an empty array as `[]`, never an error; properties whose value is `undefined` / function / symbol are dropped (array entries become `null`); binary floats keep their shortest round-trip form.
 > - **JS number limits**: `Number` is IEEE-754 double; integers beyond 2^53−1 and fixed decimal digits are already lost before entering the SDK. Send exact numbers as string fields, or serialize yourself and pass the string as body (strings are sent verbatim, never JSON-encoded).
 
 ## ISV sub-merchant identity (optional, D-13)
