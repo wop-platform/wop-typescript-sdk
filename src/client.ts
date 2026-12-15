@@ -466,6 +466,8 @@ export class WopClient {
    * <p>
    * 签名覆盖的是 path 而非 host，故同一份 draft 可投递到任意候选网关，重试不改变签名语义。
    * 读超时（body 已发出）、HTTP 状态码、协议类错误一律不重试——非幂等 POST 重复提交风险。
+   * 未配备用网关时不接管地址、直接单次投递：此路径不发生 Failover，底层异常原样上抛
+   * （与 Java/Go/PHP/.NET 一致，不包装成 K22 消息）。
    */
   private async sendWithFailover(
     primary: string,
@@ -473,6 +475,14 @@ export class WopClient {
     transport: Transport,
   ): Promise<TransportResponse> {
     const candidates = this.failoverCandidates(primary);
+    if (candidates.length <= 1) {
+      return transport.send({
+        method: draft.method,
+        url: joinUrl(primary, draft.path),
+        headers: draft.headers,
+        body: draft.wireBody,
+      });
+    }
     const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const maxAttempts = 1 + Math.min(maxRetryCount, Math.max(0, candidates.length - 1));
     let last: unknown;
