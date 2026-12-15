@@ -1,6 +1,6 @@
 # ADR: 请求体编码保真——Date 落平台形态，不可编码值构造期报错
 
-- 状态: Accepted
+- 状态: Accepted（PR #79）
 - 基线: `199871e`
 - 范围: `src/jsonBody.ts`（新增内部模块）、`src/client.ts` 的 `normalizeBody`、`tests/body-encoding.spec.ts`
 
