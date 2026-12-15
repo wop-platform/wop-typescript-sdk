@@ -9,10 +9,10 @@
 
 | # | 位置 | 算子 | 锚 | 等价原因 |
 |---|------|------|----|---------|
-| 1 | client.ts:577 | cond-lt `dekIdx < 0` → `<= 0` | `if (dekIdx < 0)` | `dekIdx === 0` 不可达：进入该分支要求头以 `l2` 开头（`startsWith`），而 `indexOf('dek=') === 0` 要求头以 `dek=` 开头，二者互斥 | |
-| 2 | `client.ts:546` | bool `sigOk = true` → `false` | `authString: `${protocolV` | 初值唯一读取点在 `rsaVerify` 返回后立即覆盖；rsaVerify 抛错路径经 catch 显式赋 `false`，两初值在所有路径终值一致 | |
-| 3 | client.ts:479 | string `'parse'` category 追加 | `throw new WopError('响应缺少 x-wop-sign 头'` | `verifyResponse` 捕获 WopError 后仅外显 `e.message`；内部 category 无任何可观测通道（对外契约是 VerifyResult{ok,reason}） | |
-| 4 | `client.ts:592` | string `'consistency'` category 追加 | `// 一律归入解密类模糊（I7 保守默认，int` | 同上 | |
+| 1 | client.ts:624 | cond-lt `dekIdx < 0` → `<= 0` | `if (dekIdx < 0)` | `dekIdx === 0` 不可达：进入该分支要求头以 `l2` 开头（`startsWith`），而 `indexOf('dek=') === 0` 要求头以 `dek=` 开头，二者互斥 | |
+| 2 | `client.ts:593` | bool `sigOk = true` → `false` | `authString: `${protocolV` | 初值唯一读取点在 `rsaVerify` 返回后立即覆盖；rsaVerify 抛错路径经 catch 显式赋 `false`，两初值在所有路径终值一致 | |
+| 3 | client.ts:526 | string `'parse'` category 追加 | `throw new WopError('响应缺少 x-wop-sign 头'` | `verifyResponse` 捕获 WopError 后仅外显 `e.message`；内部 category 无任何可观测通道（对外契约是 VerifyResult{ok,reason}） | |
+| 4 | `client.ts:639` | string `'consistency'` category 追加 | `// 一律归入解密类模糊（I7 保守默认，int` | 同上 | |
 | 5 | crypto.ts:146 | cond-lt `len < 16` → `<= 16` | `if (cipherTag.length < 1` | 16B 输入：短路路径抛 `DECRYPT_FAILED`；非短路走 WebCrypto GCM（空明文+16B tag）tag 校验失败同抛 `DECRYPT_FAILED`（I7 模糊化使两路径文案恒同）——**2026-10-19 已击杀**：空明文 GCM 往返（mutation-killers）证明 16B 合法 tag 原版解密成功、变异被拒 | |
 | 6 | crypto.ts:146 | numeric `16` → `17` | `if (cipherTag.length < 1` | 15/16B 输入两路径同文案（同上）；17B+ 输入不受阈值影响——**2026-10-19 已击杀**（同上空明文往返） | |
 | 7 | crypto.ts:146 | stmt-del 删除短路 if | `if (cipherTag.length < 1` | 15B 输入走 WebCrypto 失败 → 同文案（同上） | |
@@ -75,10 +75,10 @@
 
 | # | 位置 | 算子 | 锚 | 等价原因 |
 |---|------|------|----|---------|
-| 22 | client.ts:542 | string | `'parse',` | #3 移位：'parse' category 追加——verifyResponse 捕获后仅外显 message，category 无可观测通道（对外契约 VerifyResult{ok,reason}） |
-| 23 | client.ts:578 | string | `throw new WopError('x-wop-encrypt 格式错误：L2 须携带 dek='` | #4 移位：本行被变异字面量是 'parse' category（消息字面量已被 :358 全等钉死）——catch 后仅外显 message，category 无可观测通道 |
-| 24 | client.ts:552 | bool | `let sigOk = true;` | #2 移位：sigOk 初值唯一读取点立即覆盖 |
-| 25 | client.ts:577 | cond-lt | `if (dekIdx < 0)` | #1 移位：dekIdx===0 不可达（l2 前缀与 dek=0 互斥） |
+| 22 | client.ts:546 | string | `'parse',` | #3 移位：'parse' category 追加——verifyResponse 捕获后仅外显 message，category 无可观测通道（对外契约 VerifyResult{ok,reason}） |
+| 23 | client.ts:625 | string | `throw new WopError('x-wop-encrypt 格式错误：L2 须携带 dek='` | #4 移位：本行被变异字面量是 'parse' category（消息字面量已被 :358 全等钉死）——catch 后仅外显 message，category 无可观测通道 |
+| 24 | client.ts:599 | bool | `let sigOk = true;` | #2 移位：sigOk 初值唯一读取点立即覆盖 |
+| 25 | client.ts:624 | cond-lt | `if (dekIdx < 0)` | #1 移位：dekIdx===0 不可达（l2 前缀与 dek=0 互斥） |
 | 26 | client.ts:147 | numeric | `b[6] = (b[6]! & 0x0f)` | #8 同构：Node ≥19 `randomUUID` 快路径使该分支仅 stub 后可达；0x40→65 只翻转 bit0，version 高 nibble 恒 4 不变，确定区分需对 id[13] 做奇偶统计断言（概率性，不引入） |
 | 27 | client.ts:148 | numeric | `b[8] = (b[8]! & 0x3f)` | 同上（0x80→129 只翻转 bit0，variant 高位不变） |
 | 28 | crypto.ts:28 | stmt-del | `if (g?.subtle) return g;` | #8 移位：Node≥19 globalThis.crypto 与 webcrypto 同对象 |
