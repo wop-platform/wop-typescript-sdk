@@ -1,0 +1,229 @@
+import { describe, it, expect } from 'vitest';
+import { WopClient } from '../src/client';
+import { WopError } from '../src/error';
+import type { Transport, TransportRequest, TransportResponse } from '../src/transport/types';
+import vectors from './fixtures/crypto-vectors.json';
+
+const MERCH_PRIV = vectors.keys.rsa3072!.privatePkcs8B64;
+const PLAT_PUB = vectors.keys.rsa3072!.publicSpkiB64;
+
+const PRIMARY = 'https://primary.example.com/gateway';
+const BACKUP1 = 'https://backup1.example.com/gateway';
+const BACKUP2 = 'https://backup2.example.com/gateway';
+
+/** 记录每次投递的目标 URL，按脚本决定成功或抛指定错误。 */
+function scriptedTransport(
+  script: Array<'ok' | { fail: unknown }>,
+): Transport & { urls: string[] } {
+  const urls: string[] = [];
+  let index = 0;
+  return {
+    urls,
+    async send(request: TransportRequest): Promise<TransportResponse> {
+      urls.push(request.url);
+      const step = script[Math.min(index, script.length - 1)] ?? 'ok';
+      index++;
+      if (step === 'ok') {
+        return { status: 200, headers: {}, body: '' };
+      }
+      throw step.fail;
+    },
+  };
+}
+
+/** 形如 Node/undici 的连接被拒错误：错误码在 cause 链上。 */
+function connectionRefused(): WopError {
+  const inner = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  return new WopError('请求发送失败：connect ECONNREFUSED', 'system', inner);
+}
+
+/** 读超时：归为 system 但不可重试。 */
+function readTimeout(): WopError {
+  const inner = Object.assign(new Error('The operation was aborted'), { name: 'TimeoutError' });
+  return new WopError('请求发送失败：timeout', 'system', inner);
+}
+
+function clientWith(transport: Transport, maxRetryCount: number): WopClient {
+  // 经 fromConfig 构造：注入的 transport 由 fromConfig 显式 setTransport 生效
+  return WopClient.fromConfig({
+    appKey: 'app_001',
+    suite: 'WOP-RSA3072-SHA256',
+    merchantPrivateKey: MERCH_PRIV,
+    platformPublicKey: PLAT_PUB,
+    serverRoot: PRIMARY,
+    backupServerRoots: [BACKUP1, BACKUP2],
+    expiredSeconds: 1800,
+    httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount },
+    transport,
+  });
+}
+
+describe('Failover：候选集与切换（§7.3）', () => {
+  it('主网关连接被拒 → 切到第一个备用', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}');
+
+    expect(transport.urls).toEqual([`${PRIMARY}/v1/order`, `${BACKUP1}/v1/order`]);
+  });
+
+  it('两台都不可达 → 切到第三台', async () => {
+    const transport = scriptedTransport([
+      { fail: connectionRefused() },
+      { fail: connectionRefused() },
+      'ok',
+    ]);
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}');
+
+    expect(transport.urls).toEqual([
+      `${PRIMARY}/v1/order`,
+      `${BACKUP1}/v1/order`,
+      `${BACKUP2}/v1/order`,
+    ]);
+  });
+
+  it('签名只做一次，三台收到同一份签名头（canonical URI 不含 host）', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const transport: Transport = {
+      async send(request: TransportRequest): Promise<TransportResponse> {
+        seen.push(request.headers);
+        if (seen.length < 3) throw connectionRefused();
+        return { status: 200, headers: {}, body: '' };
+      },
+    };
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}');
+
+    expect(seen).toHaveLength(3);
+    expect(seen[0]!['x-wop-sign']).toBe(seen[1]!['x-wop-sign']);
+    expect(seen[1]!['x-wop-sign']).toBe(seen[2]!['x-wop-sign']);
+  });
+
+  it('重复的备用地址去重（候选集保序去重）', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: PRIMARY,
+      backupServerRoots: [PRIMARY, BACKUP1, BACKUP1],
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+    await client.execute('POST', '/v1/order', '{"a":1}');
+
+    expect(transport.urls).toEqual([`${PRIMARY}/v1/order`, `${BACKUP1}/v1/order`]);
+  });
+});
+
+describe('Failover：不可重试的错误（K4）', () => {
+  it('读超时不重试（body 已发出，非幂等重复提交风险）', async () => {
+    const transport = scriptedTransport([{ fail: readTimeout() }, 'ok']);
+
+    await expect(clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}')).rejects.toThrow(
+      /请求发送失败/,
+    );
+    expect(transport.urls).toEqual([`${PRIMARY}/v1/order`]);
+  });
+
+  it('协议类错误不重试', async () => {
+    let calls = 0;
+    const t: Transport = {
+      async send(): Promise<TransportResponse> {
+        calls++;
+        throw new WopError('网关返回 500', 'system');
+      },
+    };
+    await expect(clientWith(t, 3).execute('POST', '/v1/order', '{"a":1}')).rejects.toThrow(/网关返回 500/);
+    expect(calls).toBe(1);
+  });
+
+  it('无法判别阶段的错误（无错误码）不重试', async () => {
+    const transport = scriptedTransport([{ fail: new WopError('未知失败', 'system') }, 'ok']);
+
+    await expect(clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}')).rejects.toThrow(
+      /未知失败/,
+    );
+    expect(transport.urls).toHaveLength(1);
+  });
+});
+
+describe('Failover：尝试上限与耗尽消息（K22）', () => {
+  it('maxRetryCount=1 → 只试两台，消息含重试上限', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }]);
+
+    const error: WopError = await clientWith(transport, 1)
+      .execute('POST', '/v1/order', '{"a":1}')
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    expect(transport.urls).toHaveLength(2);
+    expect(error.message).toBe('网关地址不可用（已尝试 2 个，已达重试上限 1）');
+    expect(error.category).toBe('system');
+  });
+
+  it('maxRetryCount=0 → 不切换，草稿只投主网关', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }]);
+
+    const error: WopError = await clientWith(transport, 0)
+      .execute('POST', '/v1/order', '{"a":1}')
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    expect(transport.urls).toHaveLength(1);
+    // 仍有未尝试的候选（共 3 个只试了 1 个）→ 报上限档，而非「全部已尝试」
+    expect(error.message).toBe('网关地址不可用（已尝试 1 个，已达重试上限 0）');
+  });
+
+  it('全部候选失败 → 消息报全部已尝试', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }]);
+
+    const error: WopError = await clientWith(transport, 99)
+      .execute('POST', '/v1/order', '{"a":1}')
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    expect(transport.urls).toHaveLength(3);
+    expect(error.message).toBe('全部网关地址不可用（已尝试 3 个）');
+  });
+
+  it('耗尽错误保留最后一次异常为 cause', async () => {
+    const inner = connectionRefused();
+    const transport = scriptedTransport([{ fail: inner }]);
+
+    const error: WopError = await clientWith(transport, 99)
+      .execute('POST', '/v1/order', '{"a":1}')
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    expect((error as Error & { cause?: unknown }).cause).toBe(inner);
+  });
+});
+
+describe('Failover：无备用地址时行为不变', () => {
+  it('未配 backupServerRoots → 只打主网关，失败即抛原始错误', async () => {
+    const transport = scriptedTransport([{ fail: new WopError('主网关挂了', 'system') }]);
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: PRIMARY,
+      backupServerRoots: [],
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+
+    await expect(client.execute('POST', '/v1/order', '{"a":1}')).rejects.toThrow(/主网关挂了/);
+    expect(transport.urls).toHaveLength(1);
+  });
+});

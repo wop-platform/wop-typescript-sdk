@@ -37,7 +37,8 @@ export class AxiosTransport implements Transport {
         const r = err.response;
         return { status: r.status, headers: flattenHeaders(r.headers), body: asText(r.data) };
       }
-      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system');
+      // 原始异常作为 cause 保留：Failover 判定器需要沿链取 ECONNREFUSED 等错误码
+      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system', e);
     }
   }
 }

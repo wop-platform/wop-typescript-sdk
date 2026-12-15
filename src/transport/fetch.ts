@@ -30,7 +30,8 @@ export class FetchTransport implements Transport {
     try {
       resp = await fetch(request.url, init);
     } catch (e) {
-      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system');
+      // 原始异常作为 cause 保留：Failover 判定器需要沿链取 ECONNREFUSED 等错误码
+      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system', e);
     }
     const headers: Record<string, string> = {};
     resp.headers.forEach((value, key) => {
