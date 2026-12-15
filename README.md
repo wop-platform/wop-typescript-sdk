@@ -95,8 +95,9 @@ client.setTransport(new AxiosTransport());
 > **DTO 编码规则（wop-specs 附录 O6）**：
 >
 > - `Date` 按 +08:00 墙钟输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零时追加 `.SSS`（毫秒，更细部分截断），与运行进程时区无关；纯日期请自行格式化为字符串。
-> - `NaN` / `Infinity`、`BigInt`、循环引用、无效或超出 0000–9999 年的 `Date` 在构造期抛 `configuration` 类 `WopError`（不签名、不联网）。
-> - 其余值同平台 `JSON.stringify`：`Map` / `Set` / `RegExp` / `Error` 没有可枚举自有属性，编码为 `{}`；空对象编码为 `{}`、空数组编码为 `[]`，不报错；值为 `undefined` / function / symbol 的属性被丢弃（数组内落 `null`）；二进制浮点保持最短往返表示。
+> - `NaN` / `Infinity`、`BigInt`、值为 function / symbol 的属性与数组元素（含 `toJSON` 的返回值）、循环引用、无效或 +08:00 墙钟年份不在 0001–9999 的 `Date`，在构造期抛 `configuration` 类 `WopError`（不签名、不联网）。
+> - 内容只在内部状态的对象同样抛错：非空 `Map` / `Set`、`WeakMap` / `WeakSet`、`RegExp`、`Error`（含子类）、`Promise`、字节数非零的 `ArrayBuffer` / `SharedArrayBuffer` / `DataView`。请先转成普通对象或数组，或自行序列化后以字符串传 body。
+> - 其余值同平台 `JSON.stringify`：空对象、空数组、空 `Map` / `Set`、零字节缓冲区编码为 `{}` / `[]`，不报错；值为 `undefined` 的属性被省略（数组内落 `null`），symbol 键被忽略；`TypedArray` 与 `Buffer` 维持平台 `JSON.stringify` 行为；二进制浮点保持最短往返表示。
 > - **JS 数值限制**：`Number` 是双精度浮点，超过 2^53−1 的整数与固定小数位在进入 SDK 前已失真。需要精确数值时以 string 字段传入，或自行序列化后以字符串传 body（字符串按原文直发，不经 JSON 编码）。
 
 ## ISV 子商户身份（可选，D-13）
