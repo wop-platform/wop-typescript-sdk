@@ -76,15 +76,6 @@ function weakSetHas(this: unknown): boolean {
 const objectTag = Object.prototype.toString;
 const STOCK_TOJSON_SOURCE = Function.prototype.toString.call(Date.prototype.toJSON);
 
-/** 自有 @@toStringTag 会改写 `Object.prototype.toString` 的标签，此时只能靠内部槽判定 */
-function shadowsTag(value: object): boolean {
-  return Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) !== undefined;
-}
-
-function tagOf(value: object): string {
-  return objectTag.call(value).slice('[object '.length, -1);
-}
-
 /**
  * 内建 Date.toJSON 的判定：同 realm 比引用；跨 realm 引用不同源，比原生函数的源码文本。
  * 改写了 toJSON 的子类与实例，函数源码不是原生文本，以改写为准。
@@ -94,11 +85,8 @@ function hasStockToJSON(value: unknown, toJSON: Function): boolean {
   return stock && slotOf(DATE_GET_TIME, value) !== NO_SLOT;
 }
 
-const BOXED_TAGS = new Set(['Number', 'String', 'Boolean', 'BigInt', 'Symbol']);
-
 /** 与 `JSON.stringify` 同：装箱 Number / String 的 valueOf、toString 改写生效，Boolean 只取内部槽 */
-function unbox(value: object, tag: string, shadowed: boolean): unknown {
-  if (!shadowed && !BOXED_TAGS.has(tag)) return value;
+function unbox(value: object): unknown {
   if (slotOf(NUMBER_VALUE_OF, value) !== NO_SLOT) return Number(value);
   if (slotOf(STRING_VALUE_OF, value) !== NO_SLOT) return String(value);
   const boolean = slotOf(BOOLEAN_VALUE_OF, value);
@@ -134,22 +122,21 @@ function visitValue(value: unknown, ancestors: Set<object>): JsonValue | typeof 
     case 'undefined':
       return OMITTED;
     case 'object': {
-      const tag = tagOf(value);
-      const shadowed = shadowsTag(value);
-      const unboxed = unbox(value, tag, shadowed);
-      if (unboxed !== value) return visitValue(unboxed, ancestors);
-      if (shadowed || tag === 'Date') {
+      // 数组不可能是 Date、装箱值或内置容器，不付探针的代价
+      if (!Array.isArray(value)) {
         const time = slotOf(DATE_GET_TIME, value);
         if (time !== NO_SLOT) return formatDateTime(time);
+        const unboxed = unbox(value);
+        if (unboxed !== value) return visitValue(unboxed, ancestors);
       }
-      return visitContainer(value, tag, shadowed, ancestors);
+      return visitContainer(value, ancestors);
     }
     default:
       throw new TypeError('函数或 symbol 没有忠实的 JSON 表示：请从 body 中移除该值，或改用 string');
   }
 }
 
-/** 有内部状态的内置标签；不在集合内且无 @@toStringTag 影子时不可能是有状态内置 */
+/** 探针读不到内部槽时按标签报错的内置类型 */
 const HIDDEN_TAGS = new Set([
   'Map',
   'Set',
@@ -167,11 +154,9 @@ const HIDDEN_TAGS = new Set([
 /**
  * 内容只在内部状态、不经自有可枚举属性暴露的内置对象：`JSON.stringify` 把它们静默编成 `{}`。
  * 空集（空 Map / Set、零字节缓冲区）的 `{}` 是忠实表示，放行。
- * 判定走内部槽探针：实例上改写的 size / byteLength 与自有 @@toStringTag 影子都不影响结果。
- * 标签不像内置且无影子时直接放行，不为普通对象与 TypedArray 付探针抛错的代价。
+ * 判定走内部槽探针，不读实例的公共属性；标签只留给探针穿不透的值。
  */
-function hiddenTypeOf(value: object, tag: string, shadowed: boolean): string | undefined {
-  if (!shadowed && !HIDDEN_TAGS.has(tag)) return undefined;
+function hiddenTypeOf(value: object): string | undefined {
   const mapSize = slotOf(MAP_SIZE, value);
   if (mapSize !== NO_SLOT) return mapSize > 0 ? 'Map' : undefined;
   const setSize = slotOf(SET_SIZE, value);
@@ -184,26 +169,27 @@ function hiddenTypeOf(value: object, tag: string, shadowed: boolean): string | u
   }
   const dataViewBytes = slotOf(DATA_VIEW_BYTE_LENGTH, value);
   if (dataViewBytes !== NO_SLOT) return dataViewBytes > 0 ? 'DataView' : undefined;
-  if (slotOf(REGEXP_SOURCE, value) !== NO_SLOT) return 'RegExp';
+  // RegExp.prototype 自身没有内部槽，source getter 对它返回 "(?:)" 而不抛
+  if (value !== RegExp.prototype && slotOf(REGEXP_SOURCE, value) !== NO_SLOT) return 'RegExp';
   if (slotOf(weakMapHas, value) !== NO_SLOT) return 'WeakMap';
   if (slotOf(weakSetHas, value) !== NO_SLOT) return 'WeakSet';
-  // Error / DOMException / Promise 没有可读的内部槽：无影子按标签，有影子按同 realm 的 instanceof
-  if (!shadowed) {
-    if (tag === 'Error' || tag === 'DOMException' || tag === 'Promise') return tag;
-    // 已分离缓冲区上的 DataView：byteLength getter 抛错，探针落空后按标签兜底
-    if (tag === 'DataView' && ArrayBuffer.isView(value)) return 'DataView';
-    return undefined;
-  }
+  // 自有 @@toStringTag 会伪造标签：有影子时不读标签
+  const tag = Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) === undefined
+    ? objectTag.call(value).slice('[object '.length, -1)
+    : '';
+  if (tag === 'DOMException') return tag;
+  // Error / Promise 没有可读的内部槽：同 realm 按 instanceof，跨 realm 只能按标签（伪造这两个标签同样报错）
   if (value instanceof Error) return 'Error';
   if (value instanceof Promise) return 'Promise';
-  return undefined;
+  // 探针穿不透的值只认标签：Proxy 包装、已分离缓冲区上的 DataView、只挂内置原型或原型链上冒用内置标签的对象
+  return HIDDEN_TAGS.has(tag) ? tag : undefined;
 }
 
 /** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用 */
-function visitContainer(value: object, tag: string, shadowed: boolean, ancestors: Set<object>): JsonValue {
+function visitContainer(value: object, ancestors: Set<object>): JsonValue {
   if (ancestors.has(value)) throw new TypeError('循环引用');
   if (!Array.isArray(value)) {
-    const hidden = hiddenTypeOf(value, tag, shadowed);
+    const hidden = hiddenTypeOf(value);
     if (hidden !== undefined) {
       throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);
     }

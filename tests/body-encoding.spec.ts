@@ -56,12 +56,36 @@ function withOwn<T extends object>(value: T, key: PropertyKey, shadow: unknown):
   return Object.defineProperty(value, key, { value: shadow });
 }
 
-/** 已分离缓冲区上的 DataView：byteLength getter 抛错 */
-function detachedDataView(): DataView {
-  const buffer = new ArrayBuffer(8);
-  const view = new DataView(buffer);
-  structuredClone(buffer, { transfer: [buffer] });
-  return view;
+/** 经 transfer 分离的缓冲区：ArrayBuffer 的 byteLength 归 0，其上 DataView 的 byteLength getter 抛错 */
+function detachedPair(): { ab: ArrayBuffer; dv: DataView } {
+  const ab = new ArrayBuffer(8);
+  const second = new ArrayBuffer(8);
+  const dv = new DataView(second);
+  structuredClone(ab, { transfer: [ab] });
+  structuredClone(second, { transfer: [second] });
+  return { ab, dv };
+}
+
+/** 原型上带 @@toStringTag getter 的子类：改写了内置标签，但不是实例的自有属性 */
+class TaggedMap extends Map<number, number> {
+  override get [Symbol.toStringTag](): string {
+    return 'TaggedMap';
+  }
+}
+class TaggedNumber extends Number {
+  get [Symbol.toStringTag](): string {
+    return 'TaggedNumber';
+  }
+}
+class TaggedDate extends Date {
+  get [Symbol.toStringTag](): string {
+    return 'TaggedDate';
+  }
+}
+class TaggedError extends Error {
+  get [Symbol.toStringTag](): string {
+    return 'TaggedError';
+  }
 }
 
 const ORIGINAL_TZ = process.env.TZ;
@@ -144,6 +168,10 @@ describe('Date 的其他落点', () => {
   it('影子化 @@toStringTag 的 Date 仍按内部槽走平台形态', async () => {
     const at = withOwn(new Date('2026-12-15T09:00:00Z'), Symbol.toStringTag, 'Object');
     expect(await wireOf({ at })).toBe('{"at":"2026-12-15 17:00:00"}');
+  });
+
+  it('原型上改写 @@toStringTag 的 Date 子类仍按内部槽走平台形态', async () => {
+    expect(await wireOf({ at: new TaggedDate('2026-12-15T09:00:00Z') })).toBe('{"at":"2026-12-15 17:00:00"}');
   });
 
   it('toJSON 返回的 Date 不再调钩子，按内部槽走平台形态', async () => {
@@ -250,14 +278,15 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['空对象、空数组与空 Map / Set', { o: {}, a: [], m: new Map(), s: new Set(), n: Object.create(null) }],
     ['自定义 Symbol.toStringTag 的普通对象', { [Symbol.toStringTag]: 'Map' }],
     ['自定义 Symbol.toStringTag 为 Error 的普通对象', Object.defineProperty({}, Symbol.toStringTag, { value: 'Error' })],
-    ['只有 Map.prototype 链没有内部槽的对象', Object.create(Map.prototype)],
-    ['只有 DataView.prototype 链没有内部槽的对象', Object.create(DataView.prototype)],
     ['影子化 @@toStringTag 的装箱 Number / String / Boolean', [
       withOwn(Object(5), Symbol.toStringTag, 'Object'),
       withOwn(Object('x'), Symbol.toStringTag, 'Object'),
       withOwn(Object(false), Symbol.toStringTag, 'Object'),
     ]],
-    ['RegExp.prototype 自身', RegExp.prototype],
+    ['Map.prototype / RegExp.prototype 自身', { m: Map.prototype, r: RegExp.prototype }],
+    ['已分离的 ArrayBuffer 按零字节放行', detachedPair().ab],
+    ['原型上改写 @@toStringTag 的空 Map 子类', new TaggedMap()],
+    ['原型上改写 @@toStringTag 的装箱 Number 子类', new TaggedNumber(5)],
     ['空 Map / Set 改写 size', { m: withOwn(new Map(), 'size', 5), s: withOwn(new Set(), 'size', 5) }],
     ['零字节缓冲区改写 byteLength', {
       b: withOwn(new ArrayBuffer(0), 'byteLength', 5),
@@ -392,7 +421,19 @@ describe('不可编码的值', () => {
     ['影子化 @@toStringTag 的 WeakMap', { w: withOwn(new WeakMap(), Symbol.toStringTag, 'Object') }, HIDDEN('WeakMap')],
     ['影子化 @@toStringTag 的 WeakSet', { w: withOwn(new WeakSet(), Symbol.toStringTag, 'Object') }, HIDDEN('WeakSet')],
     ['影子化 @@toStringTag 的 Promise', { p: withOwn(Promise.resolve(1), Symbol.toStringTag, 'Object') }, HIDDEN('Promise')],
-    ['已分离缓冲区上的 DataView', { d: detachedDataView() }, HIDDEN('DataView')],
+    ['已分离缓冲区上的 DataView', { d: detachedPair().dv }, HIDDEN('DataView')],
+    // Proxy 穿不透内部槽探针：按它对外呈现的内置标签报错
+    ['Proxy 包装的非空 Map', { m: new Proxy(new Map([[1, 2]]), {}) }, HIDDEN('Map')],
+    ['Proxy 包装的空 Map', { m: new Proxy(new Map(), {}) }, HIDDEN('Map')],
+    ['Proxy 包装的 Set', { s: new Proxy(new Set([1]), {}) }, HIDDEN('Set')],
+    ['Proxy 包装的 WeakMap', { w: new Proxy(new WeakMap(), {}) }, HIDDEN('WeakMap')],
+    ['Proxy 包装的 ArrayBuffer', { b: new Proxy(new ArrayBuffer(8), {}) }, HIDDEN('ArrayBuffer')],
+    ['Proxy 包装的 SharedArrayBuffer', { b: new Proxy(new SharedArrayBuffer(8), {}) }, HIDDEN('SharedArrayBuffer')],
+    ['Proxy 包装的 Promise', { p: new Proxy(Promise.resolve(1), {}) }, HIDDEN('Promise')],
+    ['只挂 Map.prototype 的对象', Object.create(Map.prototype), HIDDEN('Map')],
+    ['原型链上的 @@toStringTag 冒用 Map', Object.create({ [Symbol.toStringTag]: 'Map' }), HIDDEN('Map')],
+    ['原型上改写 @@toStringTag 的 Map 子类', { m: new TaggedMap([[1, 2]]) }, HIDDEN('Map')],
+    ['原型上改写 @@toStringTag 的 Error 子类', { e: new TaggedError('x') }, HIDDEN('Error')],
   ];
 
   it.each(cases)('%s → 配置类错误，且不签名、不联网', async (_, body, message) => {
