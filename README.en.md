@@ -73,6 +73,7 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 ```ts
 // L0: signature only, body sent in plaintext
 // body: strings are sent verbatim; objects / arrays / class instances are JSON.stringify'd locally (UTF-8)
+// no body: omitted, undefined, null, or "" (JS callers) — the digest header is absent (D2)
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
 // draft.headers → send yourself; draft.wireBody → the normalized wire string
 

@@ -75,6 +75,7 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 ```ts
 // L0：仅签名，body 明文上送
 // body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地 JSON.stringify 为 UTF-8 JSON
+// 无 body：省略、undefined、null、""（JS 调用方）——digest 头随之缺席（D2）
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
 // draft.headers → 自行携带发送；draft.wireBody → 归一后的 wire 字符串
 

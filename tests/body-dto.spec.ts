@@ -81,9 +81,10 @@ describe('请求体 DTO 归一化', () => {
     expect(JSON.parse(draft.wireBody)).toEqual(dto);
   });
 
-  it('undefined 与 "" 不产生 digest 头', async () => {
+  it('undefined、null 与 "" 不产生 digest 头', async () => {
     const client = makeClient();
-    for (const body of [undefined, '']) {
+    // null 走 JS 调用方路径（TS 静态类型下不可赋值，与其余五语言 null/nil/None 同义：无 body）
+    for (const body of [undefined, '', null as unknown as undefined]) {
       const draft = await client.buildRequest('POST', '/p', body, { timestamp: 1, nonce: 'n' });
       expect(draft.wireBody).toBe('');
       expect(draft.headers).not.toHaveProperty('x-wop-content-digest');

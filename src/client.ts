@@ -200,11 +200,11 @@ function resolveSubMchId(raw: string | undefined): string | null {
 }
 
 /**
- * 请求体归一化：undefined/"" → 无 body；string → 原文（不包裹 JSON 引号）；
+ * 请求体归一化：undefined/null/"" → 无 body；string → 原文（不包裹 JSON 引号）；
  * 其余 DTO 对象 → JSON.stringify 结果（UTF-8 字符串）。序列化失败抛本地 WopError。
  */
-function normalizeBody(body: string | object | undefined): string | undefined {
-  if (body === undefined || body === '') return undefined;
+function normalizeBody(body: string | object | null | undefined): string | undefined {
+  if (body === undefined || body === null || body === '') return undefined;
   if (typeof body === 'string') return body;
   try {
     const encoded = JSON.stringify(body);
