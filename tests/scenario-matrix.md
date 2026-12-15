@@ -27,6 +27,7 @@
 | S17 | L2 响应信封畸形：缺 dek=、encrypted 带 `=`、body 非 JSON、缺 encrypted 字段、载荷无 `$` | F5/F6/F7 / n06/n13 | 结构类明确 parse 拒绝；密钥参与类模糊 | 已有 edge.spec / client.spec |
 | S18 | SM 段向量在场但不消费 | §1.2 / Q7 | SM 套件必须拒（负测试锚：SM4 16B key 走 AES 入口必炸） | 已有 vectors.spec |
 | S19 | ISV 代子商户调用业务 API（D-13） | ISV D-13 / AC-20 | `subMchId` 写入 `x-wop-sub-mch-id` 且自动入 signedHeaders；不传 = 头缺席、签名逐字节不变 | 已有 client.spec 子商户头 describe；mutation-killers 文案/边界 |
+| S20 | 商户直接传 DTO 请求体（string 原文 / 普通对象 / class 实例 / 数组） | 附录 O2 / §2.2 / D2 | string 原文直发不包引号；普通对象含嵌套与中文、class 实例、数组经 `JSON.stringify` 为 wire body，digest 覆盖编码字节；`undefined` / `""` / `null` 归无 body（digest 头缺席）；循环引用与 BigInt/函数抛 configuration 且不触网；L2 + DTO 解出明文等于 JSON 字节 | **新增 tests/body-dto.spec.ts（9 用例）** |
 
 ## 二、攻击者视角补充（负路径）
 

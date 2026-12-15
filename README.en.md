@@ -90,6 +90,8 @@ import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
 
+> **DTO encoding boundary**: the SDK uses the platform `JSON.stringify` without extra checks. `Map` / `Set` have no enumerable own properties and encode as `{}`; `NaN` / `Infinity` encode as `null`; properties with value `undefined` are dropped. For exact byte control, call `JSON.stringify` yourself and pass the string (strings are sent verbatim).
+
 ## ISV sub-merchant identity (optional, D-13)
 
 When calling business APIs on behalf of a sub-merchant, pass `subMchId` per request

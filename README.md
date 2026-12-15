@@ -92,6 +92,8 @@ import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
 
+> **DTO 编码边界**：SDK 调用平台 `JSON.stringify`，不额外校验。`Map` / `Set` 没有可枚举自有属性，编码为 `{}`；`NaN` / `Infinity` 编码为 `null`；值为 `undefined` 的属性被丢弃。需要精确控制报文时，请自行 `JSON.stringify` 后以字符串传入（字符串按原文直发）。
+
 ## ISV 子商户身份（可选，D-13）
 
 代子商户调用业务 API 时，按请求传 `subMchId`（值 = 子商户 `plf_co_id`）：
