@@ -74,7 +74,7 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0：仅签名，body 明文上送
-// body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地 JSON.stringify 为 UTF-8 JSON
+// body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地编码为 UTF-8 JSON（Date 按 +08:00 墙钟，见下方编码规则）
 // 无 body：省略、undefined、null、""（JS 调用方）——digest 头随之缺席（D2）
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
 // draft.headers → 自行携带发送；draft.wireBody → 归一后的 wire 字符串
@@ -92,7 +92,12 @@ import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
 
-> **DTO 编码边界**：SDK 调用平台 `JSON.stringify`，不额外校验。`Map` / `Set` 没有可枚举自有属性，编码为 `{}`；`NaN` / `Infinity` 编码为 `null`；值为 `undefined` 的属性被丢弃。需要精确控制报文时，请自行 `JSON.stringify` 后以字符串传入（字符串按原文直发）。
+> **DTO 编码规则（wop-specs 附录 O6）**：
+>
+> - `Date` 按 +08:00 墙钟输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零时追加 `.SSS`（毫秒，更细部分截断），与运行进程时区无关；纯日期请自行格式化为字符串。
+> - `NaN` / `Infinity`、`BigInt`、循环引用、无效或超出 0000–9999 年的 `Date` 在构造期抛 `configuration` 类 `WopError`（不签名、不联网）。
+> - 其余值同平台 `JSON.stringify`：`Map` / `Set` / `RegExp` / `Error` 没有可枚举自有属性，编码为 `{}`；值为 `undefined` / function / symbol 的属性被丢弃（数组内落 `null`）；二进制浮点保持最短往返表示。
+> - **JS 数值限制**：`Number` 是双精度浮点，超过 2^53−1 的整数与固定小数位在进入 SDK 前已失真。需要精确数值时以 string 字段传入，或自行序列化后以字符串传 body（字符串按原文直发，不经 JSON 编码）。
 
 ## ISV 子商户身份（可选，D-13）
 

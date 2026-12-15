@@ -1,0 +1,66 @@
+# ADR: 请求体编码保真——Date 落平台形态，不可编码值构造期报错
+
+- 状态: Accepted
+- 基线: `199871e`
+- 范围: `src/jsonBody.ts`（新增内部模块）、`src/client.ts` 的 `normalizeBody`、`tests/body-encoding.spec.ts`
+
+## 背景与裁决
+
+ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编码路径有三处与平台契约（wop-specs 附录 O6）不符：
+
+- `Date` 经内建 `toJSON` 落 UTC ISO（`2026-12-15T09:00:00.000Z`），平台契约是 +08:00 墙钟 `yyyy-MM-dd HH:mm:ss`；
+- `NaN` / `Infinity` 静默变 `null`，值被丢弃而不报错；
+- `BigInt` 与循环引用抛 `TypeError` 后被包成 `configuration`，但其他不可忠实表示的值（`NaN` / 无效日期）仍静默变形。
+
+**裁决**：只改「请求体对象 → JSON 字节」这一条编码路径。`normalizeBody` 在 `JSON.stringify` 之前先预遍历，把值树复制成只含 JSON 安全值的树（`src/jsonBody.ts`，不导出为公共 API），再交平台 `JSON.stringify`。产出 wire 字节之后的签名、摘要与 L2 链路不变；`string` 原文直发不变。
+
+## 规则与取舍
+
+### 预遍历与 `JSON.stringify` 逐条对齐
+
+除 Date 与不可编码值外，预遍历产物 `JSON.stringify` 后与直接 `JSON.stringify(原值)` 逐字节相等，差分用例钉住：
+
+- 自有可枚举字符串键，键顺序沿用 JS 属性顺序；数组非下标属性与 symbol 键忽略；
+- `toJSON` 在每个属性位只调用一次并传入属性名；其返回的对象不再二次调用 `toJSON`；
+- 装箱的 `Number` / `String` 走 `ToNumber` / `ToString`（`valueOf` / `toString` 改写生效），`Boolean` 取内部槽，装箱 `BigInt` 报错；装箱值的自有可枚举属性忽略；
+- 数组空洞与 `undefined` / `function` / `symbol` 元素落 `null`，对象内同值属性省略；顶层 `undefined` / `null` / `""` 归无 body；顶层 `function` / `symbol` 抛既有 `WopError`。
+
+二进制浮点不经过 SDK 改写，保持平台最短往返表示（可以带指数）。
+
+### Date 走 +08:00 墙钟纯算术
+
+`Date`（`toJSON` 仍是 `Date.prototype.toJSON` 的对象，含未改写 `toJSON` 的子类）输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零时追加 `.SSS`（`Date` 精度即毫秒，没有更细部分）。换算用固定 +08:00 偏移：纪元毫秒加 8 小时后取 UTC 字段，不用 `Intl`，不依赖进程时区。
+
+子类或实例改写 `toJSON` 的以 `toJSON` 为准。`toJSON` 返回的 `Date` 不再二次走 `toJSON`，按普通对象 `{}` 展开，与 `JSON.stringify` 同。`toJSON` 已不是函数（如实例上置为 `undefined`）的 `Date` 同样按普通对象展开。
+
+JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。跨 realm 的 `Date` 不满足 `instanceof Date`，走其 `toJSON` 原样（ISO 串），这是接受的边界。
+
+无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份落在 0000–9999 之外抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
+
+### 不可编码值是本地 `configuration` 类错误
+
+`NaN` / `±Infinity`、`BigInt`（含装箱）、循环引用（祖先路径重现；共享引用合法）、顶层 `function` / `symbol`、无效或超界日期，以及 getter / `toJSON` 抛出的异常，都在构造请求时、签名与任何网络 IO 之前抛 `WopError(..., 'configuration')`。`src/jsonBody.ts` 抛 `TypeError` 或透传调用方异常，`normalizeBody` 既有 `catch` 统一包成 `WopError` 并保留 cause；顶层 `function` / `symbol` 仍走 `encoded === undefined` 分支。
+
+BigInt 文案提示改用 string 或先自行序列化后以 string 传 body。
+
+### JS 数值限制（O6.6）
+
+JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前已失真，SDK 无法修复。需要精确大整数或固定小数位时，以 string 字段传入，或自行序列化后以 string 传 body（string 按原文直发，不经 JSON 编码）。`Map` / `Set` / `RegExp` / `Error` 没有可枚举自有属性，编码为 `{}`，与 `JSON.stringify` 对齐，README 写明。
+
+### 为何不用 `JSON.rawJSON`
+
+`JSON.rawJSON` 是 Node 22+ 与新浏览器特性，包支持 Node ≥20 与浏览器。预遍历让平台 `JSON.stringify` 直接输出 `Number`，不需要 rawJSON。
+
+## 证据
+
+`tests/body-encoding.spec.ts` 的 82 个用例覆盖 V1–V6 与日期边界、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。变异测试 464 个变异体击杀 438（94.40%），`src/jsonBody.ts` 的 39 个变异体全部击杀。复跑命令：
+
+```bash
+pnpm exec vitest run tests/body-encoding.spec.ts
+pnpm typecheck
+pnpm coverage
+pnpm test
+pnpm test:bdd
+pnpm test:dist
+pnpm test:mutation
+```
