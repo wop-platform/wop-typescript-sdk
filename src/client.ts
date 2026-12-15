@@ -199,22 +199,17 @@ function resolveSubMchId(raw: string | undefined): string | null {
   return trimmed;
 }
 
-/**
- * 请求体归一化：undefined/null/"" → 无 body；string → 原文（不包裹 JSON 引号）；
- * 其余 DTO 对象 → JSON.stringify 结果（UTF-8 字符串）。序列化失败抛本地 WopError。
- */
 function normalizeBody(body: string | object | null | undefined): string | undefined {
   if (body === undefined || body === null || body === '') return undefined;
   if (typeof body === 'string') return body;
+  let encoded: string | undefined;
   try {
-    const encoded = JSON.stringify(body);
-    if (encoded === undefined) {
-      throw new TypeError(`不可序列化的值类型：${typeof body}`);
-    }
-    return encoded;
+    encoded = JSON.stringify(body);
   } catch (e) {
     throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'configuration', e);
   }
+  if (encoded === undefined) throw new WopError('请求体不可序列化为 JSON（函数或 symbol）', 'configuration');
+  return encoded;
 }
 
 /** 签名 base64url 定长（字符）→ 解码字节定长（§3.3①：2048→256B，3072→384B，4096→512B） */

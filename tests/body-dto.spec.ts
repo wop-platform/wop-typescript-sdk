@@ -22,7 +22,7 @@ function makeClient(): WopClient {
   });
 }
 
-/** 独立 SHA-256（仅 node:crypto，不复用 SDK 摘要助手） */
+/** 测试内独立的 SHA-256，只用 `node:crypto`，不调用 SDK 的 `computeDigestHeader` */
 function independentDigest(wire: string): string {
   return `sha-256 ${createHash('sha256').update(Buffer.from(wire, 'utf8')).digest('hex')}`;
 }
@@ -83,7 +83,6 @@ describe('请求体 DTO 归一化', () => {
 
   it('undefined、null 与 "" 不产生 digest 头', async () => {
     const client = makeClient();
-    // null 走 JS 调用方路径（TS 静态类型下不可赋值，与其余五语言 null/nil/None 同义：无 body）
     for (const body of [undefined, '', null as unknown as undefined]) {
       const draft = await client.buildRequest('POST', '/p', body, { timestamp: 1, nonce: 'n' });
       expect(draft.wireBody).toBe('');
@@ -128,7 +127,7 @@ describe('请求体 DTO 归一化', () => {
     const client = makeClient();
     for (const { body, reason } of [
       { body: { amount: 10n }, reason: /BigInt/ },
-      { body: () => 1, reason: /function/ },
+      { body: () => 1, reason: /函数或 symbol/ },
     ]) {
       await expect(client.buildRequest('POST', '/p', body)).rejects.toMatchObject({
         name: 'WopError',
