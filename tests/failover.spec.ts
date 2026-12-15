@@ -226,4 +226,31 @@ describe('Failover：无备用地址时行为不变', () => {
     await expect(client.execute('POST', '/v1/order', '{"a":1}')).rejects.toThrow(/主网关挂了/);
     expect(transport.urls).toHaveLength(1);
   });
+
+  it('未配备用 + 连接失败 → 抛原始连接错误，不包装成 K22 消息', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }]);
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: PRIMARY,
+      backupServerRoots: [],
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+
+    const error: WopError = await client
+      .execute('POST', '/v1/order', '{"a":1}')
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    // 无备用 = 不发生 Failover，错误原样上抛（与 Java/Go/PHP/.NET 一致）
+    expect(error.message).toContain('ECONNREFUSED');
+    expect(error.message).not.toContain('网关地址不可用');
+    expect(transport.urls).toHaveLength(1);
+  });
 });
