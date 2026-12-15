@@ -9,6 +9,7 @@ import type { AlgorithmSuite } from './suite';
 import { canonicalRequest } from './canonical';
 import { computeDigestHeader, verifyDigestHeader } from './digest';
 import { keyMaterialToDer } from './keys';
+import { encodeJsonBody } from './jsonBody';
 import {
   rsaSign,
   rsaVerify,
@@ -204,7 +205,7 @@ function normalizeBody(body: string | object | null | undefined): string | undef
   if (typeof body === 'string') return body;
   let encoded: string | undefined;
   try {
-    encoded = JSON.stringify(body);
+    encoded = encodeJsonBody(body);
   } catch (e) {
     throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'configuration', e);
   }

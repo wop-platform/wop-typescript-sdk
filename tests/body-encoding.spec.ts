@@ -1,0 +1,289 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { WopClient } from '../src/client';
+import { WopError } from '../src/error';
+import { aesGcmDecrypt, oaepUnwrap, rsaSign } from '../src/crypto';
+import { fromBase64, fromBase64Url, utf8Decode } from '../src/encode';
+import type * as WopCrypto from '../src/crypto';
+import vectors from './fixtures/crypto-vectors.json';
+
+/**
+ * 请求体编码保真（wop-specs 附录 O6，跨语言向量 V1–V14）。
+ *
+ * - 断言对象是 wire 字节，期望值写死在用例里，不用被测代码算期望
+ * - TS 的向量适用性：V1–V6、V12、V13、V14 适用；V3 无输入形态（Date 的精度即毫秒）；
+ *   V7、V8–V10 在 JS 无对应类型，只能以 string 传（见「string 原文」用例）；V11 见 JS 数值限制用例
+ * - 差分用例的期望取自平台 `JSON.stringify`：预遍历与它逐条对齐，Date 与不可编码值不在差分面内
+ */
+
+vi.mock('../src/crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof WopCrypto>();
+  return { ...actual, rsaSign: vi.fn(actual.rsaSign) };
+});
+vi.spyOn(console, 'info').mockImplementation(() => {});
+
+const K = vectors.keys;
+const MERCH_PRIV = K.rsa3072!.privatePkcs8B64;
+const PLAT_PUB = K.rsa3072!.publicSpkiB64;
+const PLAT_PRIV = K.rsa3072!.privatePkcs8B64;
+
+const OPTIONS = { timestamp: 1, nonce: 'n' };
+
+function makeClient(): WopClient {
+  return new WopClient({
+    appKey: 'test-app-key',
+    suite: 'WOP-RSA3072-SHA256',
+    merchantPrivateKey: MERCH_PRIV,
+    platformPublicKey: PLAT_PUB,
+    serverRoot: 'https://gw.example.test',
+  });
+}
+
+/** 测试内独立的 SHA-256，只用 `node:crypto`，不调用 SDK 的 `computeDigestHeader` */
+function independentDigest(wire: string): string {
+  return `sha-256 ${createHash('sha256').update(Buffer.from(wire, 'utf8')).digest('hex')}`;
+}
+
+/** 走 buildRequest 取 wire 字符串；body 为 unknown 是为模拟绕过静态类型的 JS 调用方 */
+async function wireOf(body: unknown, options = {}): Promise<string> {
+  const draft = await makeClient().buildRequest('POST', '/p', body as string | object, { ...OPTIONS, ...options });
+  return draft.wireBody;
+}
+
+const ORIGINAL_TZ = process.env.TZ;
+function restoreTz(): void {
+  if (ORIGINAL_TZ === undefined) delete process.env.TZ;
+  else process.env.TZ = ORIGINAL_TZ;
+}
+
+const DATE_VECTORS = [
+  { id: 'V1', at: new Date('2026-12-15T17:00:00+08:00'), expected: '{"at":"2026-12-15 17:00:00"}' },
+  { id: 'V2', at: new Date('2026-12-15T17:00:00.123+08:00'), expected: '{"at":"2026-12-15 17:00:00.123"}' },
+  { id: 'V4', at: new Date('2026-12-15T09:00:00Z'), expected: '{"at":"2026-12-15 17:00:00"}' },
+  { id: 'V5', at: new Date('2026-12-15T04:00:00-05:00'), expected: '{"at":"2026-12-15 17:00:00"}' },
+  { id: 'V6', at: new Date('2026-12-15T20:00:00Z'), expected: '{"at":"2026-12-16 04:00:00"}' },
+  { id: '毫秒补零', at: new Date('2026-12-15T09:00:00.100Z'), expected: '{"at":"2026-12-15 17:00:00.100"}' },
+  { id: '年份补零', at: new Date('0999-01-02T03:04:05.006Z'), expected: '{"at":"0999-01-02 11:04:05.006"}' },
+  { id: '年份下界 0000', at: new Date('0000-01-01T00:00:00Z'), expected: '{"at":"0000-01-01 08:00:00"}' },
+  { id: '年份上界 9999', at: new Date('9999-12-31T15:59:59.999Z'), expected: '{"at":"9999-12-31 23:59:59.999"}' },
+  { id: '纪元', at: new Date(0), expected: '{"at":"1970-01-01 08:00:00"}' },
+  { id: '纪元前 1 毫秒', at: new Date(-1), expected: '{"at":"1970-01-01 07:59:59.999"}' },
+];
+
+describe.each<[string, number]>([
+  ['America/New_York', 300],
+  ['UTC', 0],
+])('进程时区 TZ=%s', (tz, utcOffsetMinutes) => {
+  beforeEach(() => {
+    process.env.TZ = tz;
+    vi.mocked(rsaSign).mockClear();
+  });
+  afterEach(restoreTz);
+
+  it('前置：运行时切换进程时区生效', () => {
+    expect(new Date(0).getTimezoneOffset()).toBe(utcOffsetMinutes);
+  });
+
+  it.each(DATE_VECTORS)('$id → $expected', async ({ at, expected }) => {
+    const draft = await makeClient().buildRequest('POST', '/p', { at }, OPTIONS);
+    expect(draft.wireBody).toBe(expected);
+    expect(draft.headers['x-wop-content-digest']).toBe(independentDigest(expected));
+    expect(vi.mocked(rsaSign).mock.calls.length).toBe(1);
+  });
+});
+
+describe('Date 的其他落点', () => {
+  class Stamp extends Date {}
+  class CustomStamp extends Date {
+    override toJSON(): string {
+      return 'custom';
+    }
+  }
+
+  it('顶层 Date 作为整个 body', async () => {
+    expect(await wireOf(new Date('2026-12-15T09:00:00Z'))).toBe('"2026-12-15 17:00:00"');
+  });
+
+  it('数组内的 Date', async () => {
+    expect(await wireOf({ list: [new Date('2026-12-15T09:00:00.123Z')] })).toBe('{"list":["2026-12-15 17:00:00.123"]}');
+  });
+
+  it('未改写 toJSON 的 Date 子类走平台形态', async () => {
+    expect(await wireOf({ at: new Stamp('2026-12-15T09:00:00Z') })).toBe('{"at":"2026-12-15 17:00:00"}');
+  });
+
+  it('改写了 toJSON 的 Date 以 toJSON 为准', async () => {
+    expect(await wireOf({ at: new CustomStamp('2026-12-15T09:00:00Z') })).toBe('{"at":"custom"}');
+  });
+
+  it('toJSON 已不是内建函数的 Date 按普通对象展开，toJSON 返回的 Date 同样如此', async () => {
+    const detached = Object.assign(new Date(0), { toJSON: undefined });
+    expect(await wireOf({ at: detached })).toBe('{"at":{}}');
+    expect(await wireOf({ at: { toJSON: () => new Date(0) } })).toBe('{"at":{}}');
+  });
+
+  it('L2 + Date：解出的明文即平台形态', async () => {
+    const dek = fromBase64Url(vectors.inputs.aesKeyB64u!);
+    const iv = fromBase64Url(vectors.inputs.aesIvB64u!);
+    const draft = await makeClient().buildRequest(
+      'POST',
+      '/p',
+      { at: new Date('2026-12-15T09:00:00.123Z') },
+      { ...OPTIONS, level: 'L2', dek, iv },
+    );
+
+    const dekB64u = draft.headers['x-wop-encrypt']!.slice('L2;dek='.length);
+    const payload = utf8Decode(await oaepUnwrap(fromBase64(PLAT_PRIV), fromBase64Url(dekB64u)));
+    const parts = payload.split('$');
+    const ct = fromBase64Url((JSON.parse(draft.wireBody) as { encrypted: string }).encrypted);
+    const plain = utf8Decode(await aesGcmDecrypt(fromBase64Url(parts[1]!), fromBase64Url(parts[2]!), ct));
+    expect(plain).toBe('{"at":"2026-12-15 17:00:00.123"}');
+  });
+});
+
+describe('数值', () => {
+  it('V13 二进制浮点 0.1 往返读回相等', async () => {
+    const parsed = JSON.parse(await wireOf({ amount: 0.1 })) as { amount: number };
+    expect(parsed.amount).toBe(0.1);
+  });
+
+  it('V11 超过 2^53−1 的整数在进入 SDK 前已失真（JS Number 限制），安全整数逐位保真', async () => {
+    expect(await wireOf({ id: 1234567890123456789 })).toBe('{"id":1234567890123456800}');
+    expect(await wireOf({ id: 9007199254740991 })).toBe('{"id":9007199254740991}');
+    expect(await wireOf({ id: '1234567890123456789' })).toBe('{"id":"1234567890123456789"}');
+  });
+
+  it('V7–V10 纯日期与十进制在 JS 无对应类型：以 string 原文直发，字节不变', async () => {
+    const raw = '{"day":"2026-12-15","amount":1.10,"tiny":0.0000001,"big":1000000000000000000000}';
+    const draft = await makeClient().buildRequest('POST', '/p', raw, OPTIONS);
+    expect(draft.wireBody).toBe(raw);
+    expect(draft.headers['x-wop-content-digest']).toBe(independentDigest(raw));
+  });
+});
+
+describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
+  class WithToJson {
+    id = 7;
+    toJSON(): { id: number } {
+      return { id: this.id };
+    }
+  }
+  const shared = { n: 1 };
+  const cases: Array<[string, unknown]> = [
+    ['嵌套', { a: 1, b: [{ c: 'x' }, { d: [1, [2, [3]]] }], e: { f: { g: null } } }],
+    ['稀疏数组', [, 1, , 2]],
+    ['全空洞数组', new Array(3)],
+    ['undefined 与 function 成员', { u: undefined, f() {}, a: [undefined, function () {}, 1] }],
+    ['symbol 成员与 symbol 键', { [Symbol('k')]: 1, s: Symbol('s'), a: [Symbol('s')] }],
+    ['toJSON 对象', new WithToJson()],
+    ['toJSON 的返回值', [{ toJSON: () => 'raw' }, { toJSON: () => undefined }, [{ toJSON: () => undefined }]]],
+    ['顶层 toJSON 收到空属性名', { toJSON: (key: string) => key }],
+    ['toJSON 收到属性名与下标', { a: { toJSON: (key: string) => key }, b: [{ toJSON: (key: string) => key }] }],
+    ['toJSON 返回 this', { x: 1, toJSON() { return this; } }],
+    ['非函数的 toJSON 按普通属性序列化', { toJSON: 5 }],
+    ['装箱的 Number / String / Boolean', [new Number(5), new String('a"b'), new Boolean(false)]],
+    ['装箱值的自有可枚举属性被忽略', Object.assign(new Number(5), { extra: 7 })],
+    ['装箱值的 valueOf / toString 改写', [
+      Object.assign(new Number(5), { valueOf: () => 9 }),
+      Object.assign(new Number(5), { valueOf: null, toString: () => 3 }),
+      Object.assign(new String('a'), { toString: () => 'b' }),
+      Object.assign(new Boolean(false), { valueOf: () => true }),
+    ]],
+    ['装箱的 Symbol', Object(Symbol('s'))],
+    ['unicode 与控制字符', { s: '\u{1F600}\b\f\n\r\t\u0000\u001f\u007f\u2028\u2029é', lone: '\ud800', q: '"\\/' }],
+    ['整数键顺序', { b: 1, 2: 'two', 1: 'one', a: 2, 10: 'ten' }],
+    ['null 原型对象', Object.assign(Object.create(null), { x: 1 })],
+    ['自有 __proto__ 属性', JSON.parse('{"__proto__":{"polluted":1},"y":2}')],
+    ['继承的可枚举属性不序列化', Object.assign(Object.create({ inherited: 1 }), { y: 2 })],
+    ['getter', { get x() { return 1; }, y: 2 }],
+    ['共享引用', { a: shared, b: shared, c: [shared, shared] }],
+    ['数组非下标自有属性被忽略', Object.assign([1], { extra: 2 })],
+    ['Map / Set / RegExp / Error', { m: new Map([[1, 2]]), s: new Set([1]), r: /x/g, e: new Error('x') }],
+    ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
+    ['JS 调用方传原始值 true', true],
+    ['JS 调用方传原始值 3', 3],
+  ];
+
+  it.each(cases)('%s', async (_, value) => {
+    expect(await wireOf(value)).toBe(JSON.stringify(value));
+  });
+});
+
+describe('不可编码的值', () => {
+  const objectCycle: Record<string, unknown> = { name: 'loop' };
+  objectCycle.self = objectCycle;
+  const arrayCycle: unknown[] = [1];
+  arrayCycle.push(arrayCycle);
+  const cycleRoot: Record<string, unknown> = {};
+  cycleRoot.via = { toJSON: () => cycleRoot };
+
+  const FAILED = '请求体 JSON 序列化失败：';
+  const NON_FINITE = `${FAILED}NaN / Infinity 没有忠实的 JSON 表示`;
+  const BIGINT = `${FAILED}BigInt 没有忠实的 JSON 表示：请改用 string，或先自行序列化后以 string 传 body`;
+  const CYCLE = `${FAILED}循环引用`;
+  const DATE_RANGE = `${FAILED}Date 无效或年份超出 0000–9999，无法按 yyyy-MM-dd HH:mm:ss 编码`;
+  const UNPRINTABLE = '请求体不可序列化为 JSON（函数或 symbol）';
+
+  const cases: Array<[string, unknown, string]> = [
+    ['V12 NaN', { amount: NaN }, NON_FINITE],
+    ['V12 +Infinity', { amount: Infinity }, NON_FINITE],
+    ['V12 -Infinity', { amount: -Infinity }, NON_FINITE],
+    ['数组内的 NaN', [1, [NaN]], NON_FINITE],
+    ['装箱的 NaN', new Number(NaN), NON_FINITE],
+    ['toJSON 返回的 NaN', { toJSON: () => NaN }, NON_FINITE],
+    ['JS 调用方传顶层 NaN', NaN, NON_FINITE],
+    ['V14 bigint', { amount: 10n }, BIGINT],
+    ['数组内的 bigint', [1, 10n], BIGINT],
+    ['装箱的 bigint', Object(10n), BIGINT],
+    ['toJSON 返回的 bigint', { toJSON: () => 10n }, BIGINT],
+    ['循环引用的对象', objectCycle, CYCLE],
+    ['循环引用的数组', arrayCycle, CYCLE],
+    ['经 toJSON 回到祖先', cycleRoot, CYCLE],
+    ['无效 Date', new Date(NaN), DATE_RANGE],
+    ['年份 10000', new Date('+010000-01-01T00:00:00Z'), DATE_RANGE],
+    ['Date 加 +08:00 偏移后溢出上界', new Date(8.64e15), DATE_RANGE],
+    ['Date 下界之外', new Date(-8.64e15), DATE_RANGE],
+    ['顶层 function', () => 1, UNPRINTABLE],
+    ['JS 调用方传顶层 symbol', Symbol('s'), UNPRINTABLE],
+  ];
+
+  it.each(cases)('%s → 配置类错误，且不签名、不联网', async (_, body, message) => {
+    const client = makeClient();
+    let sent = 0;
+    client.setTransport({
+      async send() {
+        sent += 1;
+        return { status: 200, headers: {}, body: '' };
+      },
+    });
+    vi.mocked(rsaSign).mockClear();
+    const asBody = body as string | object;
+    const configurationError = { name: 'WopError', category: 'configuration', message };
+
+    await expect(client.buildRequest('POST', '/p', asBody)).rejects.toMatchObject(configurationError);
+    await expect(client.execute('POST', '/p', asBody)).rejects.toMatchObject(configurationError);
+    await expect(client.send('POST', '/p', asBody)).rejects.toMatchObject(configurationError);
+    expect(vi.mocked(rsaSign).mock.calls.length).toBe(0);
+    expect(sent).toBe(0);
+  });
+
+  it('getter 抛出的异常归为配置类错误，cause 保留原异常', async () => {
+    const boom = new RangeError('boom');
+    await expect(makeClient().buildRequest('POST', '/p', { get x(): number { throw boom; } })).rejects.toMatchObject({
+      name: 'WopError',
+      category: 'configuration',
+      message: `${FAILED}boom`,
+      cause: boom,
+    });
+  });
+
+  it('toJSON 抛出的异常归为配置类错误', async () => {
+    const boom = new RangeError('tj');
+    await expect(makeClient().buildRequest('POST', '/p', { toJSON(): number { throw boom; } })).rejects.toMatchObject({
+      name: 'WopError',
+      category: 'configuration',
+      message: `${FAILED}tj`,
+      cause: boom,
+    });
+  });
+});
