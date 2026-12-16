@@ -77,7 +77,7 @@ const objectTag = Object.prototype.toString;
 
 /**
  * 有自有可枚举属性的普通对象：内容全在属性里，不付探针的代价。将被编成 `{}` 的对象一律走探针。
- * 标签先按原型链查：Proxy 的 get 陷阱骗得过 Object.prototype.toString，骗不过 in
+ * 标签先按原型链查：只读 Object.prototype.toString 会被 Proxy 的 get 陷阱骗过
  */
 function isPlainObjectWithData(value: object): boolean {
   return !(Symbol.toStringTag in value) && objectTag.call(value) === '[object Object]' && !(value instanceof Error) && Object.keys(value).length > 0;

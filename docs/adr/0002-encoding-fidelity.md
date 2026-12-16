@@ -52,7 +52,7 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 `Map` / `Set`（非空）、`ArrayBuffer` / `SharedArrayBuffer` / `DataView`（字节数非零）、`WeakMap` / `WeakSet`（不可枚举，判不了空集）、`RegExp`、`Error` 及其子类（含 `DOMException`）、`Promise` 的内容不经自有可枚举属性暴露，`JSON.stringify` 把它们静默编成 `{}`。预遍历按内部槽探针识别并抛 `TypeError`，跨 realm 同样成立；实例上改写的 `size` / `byteLength` 与自有 `Symbol.toStringTag` 影子不改变判定。空 `Map` / `Set` 与零字节缓冲区的 `{}` 是忠实表示，放行。`TypedArray` 与 `Buffer` 经自有可枚举属性输出，不在其列。
 
-数组与带自有可枚举属性的普通对象不走探针，纯为性能分流。普通对象的原型链上没有 `Symbol.toStringTag`，`Object.prototype.toString` 的标签为 `Object`，且不是同 realm 的 `Error` 实例：它不可能是 `Date`、装箱值或带标签的内置容器。将被编成 `{}` 的值一律走探针。
+数组与带自有可枚举属性的普通对象不走探针，纯为性能分流。普通对象的原型链上没有 `Symbol.toStringTag`，`Object.prototype.toString` 的标签为 `Object`，且不是同 realm 的 `Error` 实例：它不可能是 `Date`、装箱值或带标签的内置容器。将被编成 `{}` 的值一律走探针。`Error` 的两条判定各管一条路径：同 realm 的 `Error` 实例在分流处按 `instanceof` 认；探针路径上的值（带影子的、跨 realm 的）按原型链上的 `Error.prototype` 认。
 
 判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
 
@@ -72,14 +72,14 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 216 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 584 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
+`tests/body-encoding.spec.ts` 的 216 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度按 `ToLength` 转换、原始值不读 `toJSON`、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、快路径边界的成员、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 584 tests；覆盖率 Stmts 99.89% / Branch 99.25% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 491 个变异体击杀 465（94.70%，门禁 90%），`src/jsonBody.ts` 64 个变异体 0 存活，其余 26 个幸存体全在本 PR 未改的代码。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts
 pnpm typecheck
 pnpm coverage
 pnpm test
-pnpm test:bdd
-pnpm test:dist
+pnpm run test:bdd
+pnpm run test:dist
 pnpm test:mutation
 ```
