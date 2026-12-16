@@ -319,6 +319,7 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     }],
     ['原型被换成普通原型的 Promise', { p: Object.setPrototypeOf(Promise.resolve(1), {}) }],
     ['Proxy 包装的 RegExp', { r: new Proxy(/x/g, {}) }],
+    ['自有 constructor 属性指向原生 Error 构造器的对象', { x: Object.defineProperty({ p: 1 }, 'constructor', { value: Error, enumerable: false }) }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
