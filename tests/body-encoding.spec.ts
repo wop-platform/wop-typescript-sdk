@@ -299,6 +299,8 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     }],
     ['Proxy 数组的 length 返回 2.9', { v: new Proxy([1, 2], { get(target, key, receiver) { return key === 'length' ? 2.9 : Reflect.get(target, key, receiver); } }) }],
     ['get 与 getPrototypeOf 陷阱都谎报的 Proxy', { m: new Proxy(new Map([['k', 'v']]), { get: () => 0, getPrototypeOf: () => null }) }],
+    // 内容全在自有可枚举属性里的值不走探针：原型链上没有标签的内置实例按自有属性编码，内部内容丢弃
+    ['原型被换成普通原型、带自有属性的非空 Map', { m: Object.assign(Object.setPrototypeOf(new Map([['k', 'v']]), {}), { note: 1 }) }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -454,6 +456,9 @@ describe('不可编码的值', () => {
     ['影子化 @@toStringTag 的已分离缓冲区上的 DataView', { d: withOwn(detachedPair().dv, Symbol.toStringTag, 'Object') }, HIDDEN('DataView')],
     ['Proxy 包装的非空 Map，目标影子化 @@toStringTag', { m: new Proxy(withOwn(new Map([[1, 2]]), Symbol.toStringTag, 'Object'), {}) }, HIDDEN('Map')],
     ['get 陷阱谎报的 Proxy 包装非空 Map', { m: new Proxy(new Map([[1, 2]]), { get: () => 0 }) }, HIDDEN('Map')],
+    // 将被编成 {} 的值仍走探针：原型链上没有标签，按内部槽报错
+    ['原型被换成普通原型的非空 Map', { m: Object.setPrototypeOf(new Map([['k', 'v']]), {}) }, HIDDEN('Map')],
+    ['原型被换成普通原型的装箱 bigint', { b: Object.setPrototypeOf(Object(10n), {}) }, BIGINT],
     ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error + 影子化 @@toStringTag', { e: withOwn(runInNewContext('new Error("x")'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
@@ -482,6 +487,11 @@ describe('不可编码的值', () => {
     await expect(client.send('POST', '/p', asBody)).rejects.toMatchObject(configurationError);
     expect(vi.mocked(rsaSign).mock.calls.length).toBe(0);
     expect(sent).toBe(0);
+  });
+
+  it('原型被换成普通原型、带自有属性的装箱 bigint 按自有属性编码', async () => {
+    const boxed = Object.assign(Object.setPrototypeOf(Object(10n), {}), { note: 1 });
+    expect(await wireOf({ b: boxed })).toBe('{"b":{"note":1}}');
   });
 
   it('getter 抛出的异常归为配置类错误，cause 保留原异常', async () => {

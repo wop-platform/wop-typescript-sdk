@@ -52,11 +52,15 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 `Map` / `Set`（非空）、`ArrayBuffer` / `SharedArrayBuffer` / `DataView`（字节数非零）、`WeakMap` / `WeakSet`（不可枚举，判不了空集）、`RegExp`、`Error` 及其子类（含 `DOMException`）、`Promise` 的内容不经自有可枚举属性暴露，`JSON.stringify` 把它们静默编成 `{}`。预遍历按内部槽探针识别并抛 `TypeError`，跨 realm 同样成立；实例上改写的 `size` / `byteLength` 与自有 `Symbol.toStringTag` 影子不改变判定。空 `Map` / `Set` 与零字节缓冲区的 `{}` 是忠实表示，放行。`TypedArray` 与 `Buffer` 经自有可枚举属性输出，不在其列。
 
+数组与带自有可枚举属性的普通对象不走探针，纯为性能分流。普通对象的原型链上没有 `Symbol.toStringTag`，`Object.prototype.toString` 的标签为 `Object`，且不是同 realm 的 `Error` 实例：它不可能是 `Date`、装箱值或带标签的内置容器。将被编成 `{}` 的值一律走探针。
+
 判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
 
 内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。
 
 `get` 与 `getPrototypeOf` 陷阱一起谎报的 `Proxy` 识别不了（标签与原型链都被改写），输出 `{}`，这是语言边界；`Proxy` 包装的 `RegExp` 标签读作 `Object`，同样输出 `{}`。
+
+带自有可枚举属性、原型链上没有标签的内置实例按自有属性编码，内部内容丢弃：原型被换成普通原型或 `null` 的 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `WeakMap` / `WeakSet` / 装箱 `BigInt` / `Symbol`，内置原型上的标签被删，`has` 与 `get` 陷阱一起谎报的 `Proxy`。装箱 `BigInt` 此时同样不报错，是 O6.6 的例外。跨 realm、没有内部槽、原型链挂在 `Error.prototype` 上的对象带自有可枚举属性时同理。这些值不带自有可枚举属性时仍走探针报错。
 
 ### JS 数值限制（O6.6）
 
@@ -68,7 +72,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 197 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 565 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
+`tests/body-encoding.spec.ts` 的 201 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 569 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts

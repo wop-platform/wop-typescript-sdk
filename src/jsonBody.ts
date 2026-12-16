@@ -74,6 +74,14 @@ function weakSetHas(this: unknown): boolean {
 }
 
 const objectTag = Object.prototype.toString;
+
+/**
+ * 有自有可枚举属性的普通对象：内容全在属性里，不付探针的代价。将被编成 `{}` 的对象一律走探针。
+ * 标签先按原型链查：Proxy 的 get 陷阱骗得过 Object.prototype.toString，骗不过 in
+ */
+function isPlainObjectWithData(value: object): boolean {
+  return !(Symbol.toStringTag in value) && objectTag.call(value) === '[object Object]' && !(value instanceof Error) && Object.keys(value).length > 0;
+}
 const STOCK_TOJSON_SOURCE = Function.prototype.toString.call(Date.prototype.toJSON);
 
 /**
@@ -125,13 +133,12 @@ function visitValue(value: unknown, ancestors: Set<object>): JsonValue | typeof 
     case 'undefined':
       return OMITTED;
     case 'object': {
-      // 数组不可能是 Date、装箱值或内置容器，不付探针的代价
-      if (!Array.isArray(value)) {
-        const time = slotOf(DATE_GET_TIME, value);
-        if (time !== NO_SLOT) return formatDateTime(time);
-        const unboxed = unbox(value);
-        if (unboxed !== value) return visitValue(unboxed, ancestors);
-      }
+      // 数组不可能是 Date、装箱值或内置容器，普通对象有自有可枚举属性时内容全在属性里：不付探针的代价
+      if (Array.isArray(value) || isPlainObjectWithData(value)) return visitContainer(value, ancestors);
+      const time = slotOf(DATE_GET_TIME, value);
+      if (time !== NO_SLOT) return formatDateTime(time);
+      const unboxed = unbox(value);
+      if (unboxed !== value) return visitValue(unboxed, ancestors);
       return visitContainer(value, ancestors);
     }
     default:
@@ -218,7 +225,7 @@ function inheritsErrorPrototype(value: object): boolean {
 /** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用 */
 function visitContainer(value: object, ancestors: Set<object>): JsonValue {
   if (ancestors.has(value)) throw new TypeError('循环引用');
-  if (!Array.isArray(value)) {
+  if (!Array.isArray(value) && !isPlainObjectWithData(value)) {
     const hidden = hiddenTypeOf(value);
     if (hidden !== undefined) {
       throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);

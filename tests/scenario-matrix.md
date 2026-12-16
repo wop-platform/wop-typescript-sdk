@@ -28,7 +28,7 @@
 | S18 | SM 段向量在场但不消费 | §1.2 / Q7 | SM 套件必须拒（负测试锚：SM4 16B key 走 AES 入口必炸） | 已有 vectors.spec |
 | S19 | ISV 代子商户调用业务 API（D-13） | ISV D-13 / AC-20 | `subMchId` 写入 `x-wop-sub-mch-id` 且自动入 signedHeaders；不传 = 头缺席、签名逐字节不变 | 已有 client.spec 子商户头 describe；mutation-killers 文案/边界 |
 | S20 | 商户直接传 DTO 请求体（string 原文 / 普通对象 / class 实例 / 数组） | 附录 O2 / O5 / §2.2 / D2 | string 原文直发不包引号；普通对象含嵌套与中文、class 实例、数组经 `JSON.stringify` 为 wire body，digest 覆盖编码字节；`undefined` / `""` / `null` 归无 body（digest 头缺席），L2 + 无 body 抛 configuration；循环引用与 BigInt/函数抛 configuration 且不触网；L2 + DTO 解出明文等于 JSON 字节 | **新增 tests/body-dto.spec.ts（10 用例）** |
-| S21 | DTO 请求体含 `Date` / `NaN` / `BigInt` / 函数 / 内置容器（O6 编码保真） | 附录 O6 | `Date` 按 +08:00 墙钟落 `yyyy-MM-dd HH:mm:ss`（亚秒非零追加 `.SSS`，含 `toJSON` 返回的 `Date`），与进程时区无关；`NaN` / ±Infinity / `BigInt` / function 与 symbol 值 / 循环引用 / 非空 `Map`、`Set` 等内部状态容器 / 无效或年份不在 0001–9999 的 `Date` 构造期抛 configuration 且不签名不联网；其余值同 `JSON.stringify`；超过 2^53−1 的 JS 整数进入 SDK 前已失真，须以 string 传 | **新增 tests/body-encoding.spec.ts（197 用例）** |
+| S21 | DTO 请求体含 `Date` / `NaN` / `BigInt` / 函数 / 内置容器（O6 编码保真） | 附录 O6 | `Date` 按 +08:00 墙钟落 `yyyy-MM-dd HH:mm:ss`（亚秒非零追加 `.SSS`，含 `toJSON` 返回的 `Date`），与进程时区无关；`NaN` / ±Infinity / `BigInt` / function 与 symbol 值 / 循环引用 / 非空 `Map`、`Set` 等内部状态容器 / 无效或年份不在 0001–9999 的 `Date` 构造期抛 configuration 且不签名不联网；其余值同 `JSON.stringify`；超过 2^53−1 的 JS 整数进入 SDK 前已失真，须以 string 传 | **新增 tests/body-encoding.spec.ts（201 用例）** |
 
 ## 二、攻击者视角补充（负路径）
 
