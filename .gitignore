@@ -23,3 +23,4 @@ __pycache__
 # 黄金向量按钉版拉取生成（fetch-pinned.mjs），不落库
 tests/fixtures/crypto-vectors.json
 tests/fixtures/interop-cases.json
+.idea/
