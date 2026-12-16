@@ -88,6 +88,14 @@ class TaggedError extends Error {
     return 'TaggedError';
   }
 }
+class TaggedPromise extends Promise<number> {
+  override get [Symbol.toStringTag](): string {
+    return 'TaggedPromise';
+  }
+}
+/** 原型上的 @@toStringTag 不是字符串：读不到标签，Object.prototype.toString 也只给出 Object */
+class TaglessPromise extends Promise<number> {}
+Object.defineProperty(TaglessPromise.prototype, Symbol.toStringTag, { value: 0 });
 
 const ORIGINAL_TZ = process.env.TZ;
 function restoreTz(): void {
@@ -239,6 +247,26 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     }
   }
   const shared = { n: 1 };
+  /** 类实例（自有 a = 1）：它原型上的 constructor 被改成 forged */
+  const forgedClassInstance = (forged: typeof Error | typeof Promise): object => {
+    class A {
+      a = 1;
+    }
+    Reflect.set(A.prototype, 'constructor', forged);
+    return new A();
+  };
+  /** 三层继承的类实例（自有 a = 1、b = 2）：中间层原型上的 constructor 被改成 forged */
+  const forgedMiddleInstance = (forged: typeof Error | typeof Promise): object => {
+    class Base {
+      a = 1;
+    }
+    class Mid extends Base {
+      b = 2;
+    }
+    class Leaf extends Mid {}
+    Reflect.set(Mid.prototype, 'constructor', forged);
+    return new Leaf();
+  };
   const cases: Array<[string, unknown]> = [
     ['嵌套', { a: 1, b: [{ c: 'x' }, { d: [1, [2, [3]]] }], e: { f: { g: null } } }],
     ['稀疏数组', [, 1, , 2]],
@@ -309,10 +337,23 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
         get: (target, key, receiver) => (key === Symbol.toStringTag ? 0 : Reflect.get(target, key, receiver)),
       }),
     }],
-    // 同 realm 的按 instanceof 报错（见「不可编码的值」表）；跨 realm 的没有内部槽，内容全在自有属性里
-    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', { e: runInNewContext('Object.setPrototypeOf({ code: 5 }, Error.prototype)') }],
     ['原型被换成普通原型的 Promise', { p: Object.setPrototypeOf(Promise.resolve(1), {}) }],
     ['Proxy 包装的 RegExp', { r: new Proxy(/x/g, {}) }],
+    ['自有 constructor 属性指向原生 Error 构造器的对象', { x: Object.defineProperty({ p: 1 }, 'constructor', { value: Error, enumerable: false }) }],
+    // 原型链上伪造的 constructor：源码文本像原生构造器不算数，这一级不是它的原型，按自有属性编码
+    ['类实例原型的 constructor 被改成原生 Error', forgedClassInstance(Error)],
+    ['类实例原型的 constructor 被改成原生 Promise', forgedClassInstance(Promise)],
+    ['三层继承、中间层 constructor 被改成原生 Error 的类实例', forgedMiddleInstance(Error)],
+    ['原型上的 constructor 指向原生 Error、带自有属性的对象', Object.assign(Object.create({ constructor: Error }), { x: 1 })],
+    ['原型上的 constructor 指向原生 Promise、带自有属性的对象', Object.assign(Object.create({ constructor: Promise }), { x: 1 })],
+    ['原型上的 constructor 指向原生 Error、无属性的对象', Object.create({ constructor: Error })],
+    // 与内置构造器同名的用户类：名字与 prototype 都对得上，只有源码文本不是原生函数
+    ['与原生构造器同名的用户类 Error 的实例', new (class Error {
+      a = 1;
+    })()],
+    ['与原生构造器同名的用户类 Promise 的实例', new (class Promise {
+      a = 1;
+    })()],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -374,6 +415,9 @@ describe('不可编码的值', () => {
     `${FAILED}${type} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`;
   const UNPRINTABLE = '请求体不可序列化为 JSON（顶层 toJSON 返回 undefined）';
   class PayError extends Error {}
+  /** 原型上的 constructor 被删：实例与挂在它原型上的对象都只能沿原型链找到 Error.prototype */
+  class DeletedConstructorError extends Error {}
+  Reflect.deleteProperty(DeletedConstructorError.prototype, 'constructor');
 
   const cases: Array<[string, unknown, string]> = [
     ['V12 NaN', { amount: NaN }, NON_FINITE],
@@ -461,9 +505,22 @@ describe('不可编码的值', () => {
     ['原型链上的 @@toStringTag 冒用 Map', Object.create({ [Symbol.toStringTag]: 'Map' }), HIDDEN('Map')],
     ['原型链上的 @@toStringTag 冒用 Error', Object.create({ [Symbol.toStringTag]: 'Error' }), HIDDEN('Error')],
     ['原型链上的 @@toStringTag 冒用 Promise', Object.create({ [Symbol.toStringTag]: 'Promise' }), HIDDEN('Promise')],
+    // 其余内置类型各有走标签的用例（Proxy 包装、换了原型）；RegExp 实例由 source 槽探针拦住，Proxy 包装的 RegExp 标签读作 Object（差分表），冒用标签是唯一靠标签命中这一项的形态
+    ['原型链上的 @@toStringTag 冒用 RegExp', Object.create({ [Symbol.toStringTag]: 'RegExp' }), HIDDEN('RegExp')],
     ['原型链挂在 Error.prototype 上的对象', Object.create(Error.prototype), HIDDEN('Error')],
     ['原型链改挂 Error.prototype 的普通对象', Object.setPrototypeOf({}, Error.prototype), HIDDEN('Error')],
+    // constructor 与这一级原型对得上才算：内置原型的真实后代仍然报错
+    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', runInNewContext('Object.assign(Object.create(Error.prototype), { code: 5 })'), HIDDEN('Error')],
+    ['原型链挂在 TypeError.prototype 上、带自有属性的对象', Object.assign(Object.create(TypeError.prototype), { code: 5 }), HIDDEN('Error')],
+    ['constructor 被删、原型链挂在 Error.prototype 上、带自有属性的对象', Object.assign(Object.create(DeletedConstructorError.prototype), { code: 5 }), HIDDEN('Error')],
     ['原型链挂在 Promise.prototype 上的对象', Object.create(Promise.prototype), HIDDEN('Promise')],
+    ['跨 realm、原型链挂在 Promise.prototype 上、带自有属性的对象', runInNewContext('Object.assign(Object.create(Promise.prototype), { x: 1 })'), HIDDEN('Promise')],
+    // Promise 与 Error 同样按原型链认，不依赖 @@toStringTag
+    ['原型上改写 @@toStringTag 的 Promise 子类', { p: TaggedPromise.resolve(1) }, HIDDEN('Promise')],
+    ['原型上 @@toStringTag 不是字符串的 Promise 子类', { p: TaglessPromise.resolve(1) }, HIDDEN('Promise')],
+    ['跨 realm、原型上改写 @@toStringTag 的 Promise 子类', runInNewContext('({ p: new (class extends Promise { get [Symbol.toStringTag]() { return "P"; } })(() => {}) })'), HIDDEN('Promise')],
+    ['原型链上没有标签的 Promise', { p: runInNewContext('Reflect.deleteProperty(Promise.prototype, Symbol.toStringTag); Promise.resolve(1)') }, HIDDEN('Promise')],
+    ['原型链挂在 Promise 子类原型上、带自有属性的对象', Object.assign(Object.create(TaggedPromise.prototype), { x: 1 }), HIDDEN('Promise')],
     // 标签只从原型链读：自有 @@toStringTag 影子与 Proxy 的 get 陷阱不再挡住回退标签
     ['影子化 @@toStringTag 的已分离缓冲区上的 DataView', { d: withOwn(detachedPair().dv, Symbol.toStringTag, 'Object') }, HIDDEN('DataView')],
     ['Proxy 包装的非空 Map，目标影子化 @@toStringTag', { m: new Proxy(withOwn(new Map([[1, 2]]), Symbol.toStringTag, 'Object'), {}) }, HIDDEN('Map')],
@@ -479,6 +536,7 @@ describe('不可编码的值', () => {
     ['原型被换成普通原型的装箱 bigint', { b: Object.setPrototypeOf(Object(10n), {}) }, BIGINT],
     ['原型链改挂 Error.prototype、带自有属性的普通对象', { e: Object.setPrototypeOf({ code: 5 }, Error.prototype) }, HIDDEN('Error')],
     ['跨 realm、原型链挂在 Error.prototype 上的对象', { e: runInNewContext('Object.setPrototypeOf({}, Error.prototype)') }, HIDDEN('Error')],
+    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', { e: runInNewContext('Object.setPrototypeOf({ code: 5 }, Error.prototype)') }, HIDDEN('Error')],
     ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error + 影子化 @@toStringTag', { e: withOwn(runInNewContext('new Error("x")'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
@@ -666,6 +724,66 @@ describe('原始值不读 toJSON', () => {
   });
 });
 
+describe('原型上的 toJSON 每个属性位只调用一次', () => {
+  /** 临时给内置原型装 toJSON，用完即删，不外溢到其他用例；run 结束后连带返回它被调用的次数 */
+  const countPrototypeToJSON = async <T>(
+    proto: object,
+    toJSON: (receiver: unknown, key: string) => unknown,
+    run: () => Promise<T>,
+  ): Promise<{ result: T; calls: number }> => {
+    expect(Object.prototype.hasOwnProperty.call(proto, 'toJSON')).toBe(false);
+    let calls = 0;
+    // 必须是普通函数：JSON.stringify 以属性值为 this、属性名为参数调用它
+    Object.defineProperty(proto, 'toJSON', {
+      value: function (this: unknown, key: string) {
+        calls += 1;
+        return toJSON(this, key);
+      },
+      writable: true,
+      configurable: true,
+    });
+    try {
+      return { result: await run(), calls };
+    } finally {
+      Reflect.deleteProperty(proto, 'toJSON');
+    }
+  };
+  const doubleNumbers = (receiver: unknown): unknown[] => (receiver as unknown[]).map((x) => (typeof x === 'number' ? x * 2 : x));
+
+  it.each([
+    ['{a:[1]}', { a: [1] }, '{"a":[2]}'],
+    ['顶层 [1]', [1], '[2]'],
+    ['嵌套 {a:[{b:[1]}]}', { a: [{ b: [1] }] }, '{"a":[{"b":[2]}]}'],
+  ])('Array.prototype.toJSON 把数字翻倍：%s，输出与 JSON.stringify 逐字节相等', async (_, body, expected) => {
+    const { result } = await countPrototypeToJSON(Array.prototype, doubleNumbers, async () => ({ sdk: await wireOf(body), json: JSON.stringify(body) }));
+    expect(result.json).toBe(expected);
+    expect(result.sdk).toBe(result.json);
+  });
+
+  it('Array.prototype.toJSON 的调用次数与 JSON.stringify 相同', async () => {
+    const body = { a: [1], b: [2], c: [[3]] };
+    const identity = (array: unknown): unknown => array;
+    const { calls: expected } = await countPrototypeToJSON(Array.prototype, identity, async () => JSON.stringify(body));
+    expect(expected).toBe(4);
+    const { calls, result } = await countPrototypeToJSON(Array.prototype, identity, () => wireOf(body));
+    expect(result).toBe(JSON.stringify(body));
+    expect(calls).toBe(expected);
+  });
+
+  it('Object.prototype.toJSON：重建的数组不被二次调用', async () => {
+    // 数组自己的 toJSON 不是函数：JSON.stringify 不调它，数组原样进输出
+    const inner = withOwn([1], 'toJSON', undefined);
+    const body = { any: 1 };
+    const counted = await countPrototypeToJSON(Object.prototype, () => ({ a: inner }), async () => ({
+      sdk: await wireOf(body),
+      json: JSON.stringify(body),
+    }));
+    expect(counted.result.json).toBe('{"a":[1]}');
+    expect(counted.result.sdk).toBe(counted.result.json);
+    expect(counted.calls).toBe(2);
+  });
+});
+
 describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
   const FAILED = '请求体 JSON 序列化失败：';
 
@@ -693,6 +811,28 @@ describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
       message: `${FAILED}undefined`,
     });
   });
+
+  // 取文案（instanceof、message、String()）自己会再抛：仍然归为配置类错误，带上原异常
+  it.each([
+    ['不能转字符串的 null 原型对象', (): unknown => Object.create(null)],
+    [
+      'message getter 会抛错的 Error 实例',
+      (): unknown => {
+        const error = new Error('boom');
+        Object.defineProperty(error, 'message', { get(): string { throw new RangeError('boom'); } });
+        return error;
+      },
+    ],
+    ['toString 会抛错的普通对象', (): unknown => ({ toString(): string { throw 1; } })],
+  ])('取文案时再抛：%s', async (_, thrownOf) => {
+    const thrown = thrownOf();
+    const rejection = await wireOf({ get x(): never { throw thrown; } }).then(
+      () => undefined,
+      (error: unknown) => error as WopError,
+    );
+    expect(rejection).toMatchObject({ name: 'WopError', category: 'configuration', message: `${FAILED}<不可读的异常>` });
+    expect(rejection?.cause).toBe(thrown);
+  });
 });
 
 describe('运行环境', () => {
@@ -705,6 +845,23 @@ describe('运行环境', () => {
       expect(encodeJsonBody(withOwn({ a: 1 }, Symbol.toStringTag, 'Object'))).toBe('{"a":1}');
     } finally {
       vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it('Function.prototype.toString 被改成常量：带原型的对象照常编码，挂在 Error.prototype 上的对象仍报错', async () => {
+    const toString = vi.spyOn(Function.prototype, 'toString').mockReturnValue('function () { [native code] }');
+    vi.resetModules();
+    try {
+      const { encodeJsonBody } = await import('../src/jsonBody');
+      const instance = new (class {
+        a = 1;
+      })();
+      expect(encodeJsonBody({ a: 1 })).toBe('{"a":1}');
+      expect(encodeJsonBody(instance)).toBe('{"a":1}');
+      expect(() => encodeJsonBody(runInNewContext('Object.assign(Object.create(Error.prototype), { code: 5 })'))).toThrow(/^Error 没有忠实的 JSON 表示/);
+    } finally {
+      toString.mockRestore();
       vi.resetModules();
     }
   });

@@ -80,7 +80,7 @@ const objectTag = Object.prototype.toString;
  * 标签先按原型链查：只读 Object.prototype.toString 会被 Proxy 的 get 陷阱骗过
  */
 function isPlainObjectWithData(value: object): boolean {
-  return !(Symbol.toStringTag in value) && objectTag.call(value) === '[object Object]' && !(value instanceof Error) && Object.keys(value).length > 0;
+  return !(Symbol.toStringTag in value) && objectTag.call(value) === '[object Object]' && Object.keys(value).length > 0 && inheritedHiddenTypeOf(value) === undefined;
 }
 const STOCK_TOJSON_SOURCE = Function.prototype.toString.call(Date.prototype.toJSON);
 
@@ -139,6 +139,10 @@ function visitValue(value: unknown, ancestors: Set<object>): JsonValue | typeof 
       if (time !== NO_SLOT) return formatDateTime(time);
       const unboxed = unbox(value);
       if (unboxed !== value) return visitValue(unboxed, ancestors);
+      const hidden = hiddenTypeOf(value);
+      if (hidden !== undefined) {
+        throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);
+      }
       return visitContainer(value, ancestors);
     }
     default:
@@ -183,10 +187,10 @@ function hiddenTypeOf(value: object): string | undefined {
   if (value !== RegExp.prototype && slotOf(REGEXP_SOURCE, value) !== NO_SLOT) return 'RegExp';
   if (slotOf(weakMapHas, value) !== NO_SLOT) return 'WeakMap';
   if (slotOf(weakSetHas, value) !== NO_SLOT) return 'WeakSet';
-  // 探针穿不透的值只认标签：Proxy 包装、已分离缓冲区上的 DataView、只挂内置原型或原型链上冒用内置标签的对象
+  // 探针穿不透的值（Proxy 包装、已分离缓冲区上的 DataView、只挂内置原型或原型链上冒用内置标签的对象）先认标签，再认原型链上的 Error.prototype / Promise.prototype
   const tag = fallbackTagOf(value);
   if (HIDDEN_TAGS.has(tag)) return tag;
-  return inheritsErrorPrototype(value) ? 'Error' : undefined;
+  return inheritedHiddenTypeOf(value);
 }
 
 /**
@@ -206,30 +210,29 @@ function protoTagOf(value: object): string {
   return typeof tag === 'string' ? tag : '';
 }
 
-/** 各 realm 的 Error 构造器都是原生函数，源码文本相同 */
+/** 各 realm 的 Error / Promise 构造器都是原生函数，同名原生函数的源码文本相同 */
 const NATIVE_ERROR_SOURCE = Function.prototype.toString.call(Error);
+const NATIVE_PROMISE_SOURCE = Function.prototype.toString.call(Promise);
 
 /**
- * Error 没有可读的内部槽：原型链上挂着 Error.prototype（任意 realm）即按 Error 处理。
- * 子类原型的 constructor 是子类自己，要往上找到 Error.prototype
+ * Error 与 Promise 没有可读的内部槽：原型链上挂着 Error.prototype / Promise.prototype（任意 realm）即按该类型处理。
+ * 不看 Symbol.toStringTag：子类可以改写它。子类原型的 constructor 是子类自己，要往上找到内置原型
  */
-function inheritsErrorPrototype(value: object): boolean {
+function inheritedHiddenTypeOf(value: object): 'Error' | 'Promise' | undefined {
   for (let proto = Object.getPrototypeOf(value); proto !== null; proto = Object.getPrototypeOf(proto)) {
     const constructor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
-    if (typeof constructor === 'function' && Function.prototype.toString.call(constructor) === NATIVE_ERROR_SOURCE) return true;
+    if (typeof constructor !== 'function') continue;
+    const source = Function.prototype.toString.call(constructor);
+    // 源码文本说明它是原生函数（排除同名的用户类），名字不依赖 toString 的格式，prototype 等于这一环说明这一环真是它的原型（排除伪造的 constructor）；源码文本命中后才读 .prototype，原生函数的 prototype 是不可写的数据属性
+    if (source === NATIVE_ERROR_SOURCE && constructor.name === 'Error' && constructor.prototype === proto) return 'Error';
+    if (source === NATIVE_PROMISE_SOURCE && constructor.name === 'Promise' && constructor.prototype === proto) return 'Promise';
   }
-  return false;
+  return undefined;
 }
 
-/** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用 */
+/** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用。调用方已经判定过值可编码 */
 function visitContainer(value: object, ancestors: Set<object>): JsonValue {
   if (ancestors.has(value)) throw new TypeError('循环引用');
-  if (!Array.isArray(value) && !isPlainObjectWithData(value)) {
-    const hidden = hiddenTypeOf(value);
-    if (hidden !== undefined) {
-      throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);
-    }
-  }
   ancestors.add(value);
   const json = Array.isArray(value) ? visitArray(value, ancestors) : visitProperties(value, ancestors);
   ancestors.delete(value);
@@ -253,6 +256,8 @@ function visitArray(value: readonly unknown[], ancestors: Set<object>): JsonValu
     const item = visitProperty(value[i], String(i), ancestors);
     out.push(item === OMITTED ? null : item);
   }
+  // 重建的数组不继承 Array.prototype：交给 JSON.stringify 时，Array.prototype 上的 toJSON 不会再被调用一次
+  Object.setPrototypeOf(out, null);
   return out;
 }
 
