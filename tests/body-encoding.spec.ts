@@ -505,7 +505,7 @@ describe('不可编码的值', () => {
     ['原型链上的 @@toStringTag 冒用 Map', Object.create({ [Symbol.toStringTag]: 'Map' }), HIDDEN('Map')],
     ['原型链上的 @@toStringTag 冒用 Error', Object.create({ [Symbol.toStringTag]: 'Error' }), HIDDEN('Error')],
     ['原型链上的 @@toStringTag 冒用 Promise', Object.create({ [Symbol.toStringTag]: 'Promise' }), HIDDEN('Promise')],
-    // 其余内置类型各有走标签的用例（Proxy 包装、换了原型）；RegExp 总被内部槽探针拦住，冒用标签只有这一行走得到
+    // 其余内置类型各有走标签的用例（Proxy 包装、换了原型）；RegExp 实例由 source 槽探针拦住，Proxy 包装的 RegExp 标签读作 Object（差分表），冒用标签是唯一靠标签命中这一项的形态
     ['原型链上的 @@toStringTag 冒用 RegExp', Object.create({ [Symbol.toStringTag]: 'RegExp' }), HIDDEN('RegExp')],
     ['原型链挂在 Error.prototype 上的对象', Object.create(Error.prototype), HIDDEN('Error')],
     ['原型链改挂 Error.prototype 的普通对象', Object.setPrototypeOf({}, Error.prototype), HIDDEN('Error')],

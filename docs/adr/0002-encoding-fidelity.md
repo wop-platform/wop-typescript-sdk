@@ -58,11 +58,11 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
 
-内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。原型链上伪造的 `constructor`（类实例的原型、`Object.create({ constructor: Error })`）不满足 `prototype` 这一条，按自有属性编码。
+内部槽读不到、标签实际读成 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签；`Proxy` 包装的 `RegExp` 标签读作 `Object`，不在此列，输出 `{}`，见下一段）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。原型链上伪造的 `constructor`（类实例的原型、`Object.create({ constructor: Error })`）不满足 `prototype` 这一条，按自有属性编码。
 
 `get` 与 `getPrototypeOf` 陷阱一起谎报的 `Proxy` 识别不了（标签与原型链都被改写），输出 `{}`，这是语言边界；`Proxy` 包装的 `RegExp` 标签读作 `Object`，同样输出 `{}`。`has`、`get`（对 `Symbol.toStringTag`）、`ownKeys` 与 `getOwnPropertyDescriptor` 一起伪造的 `Proxy` 输出伪造的属性；只有一个陷阱谎报的 `Proxy` 仍报错。
 
-源码文本两处（原生构造器、内建 `toJSON`）都取自 `Function.prototype.toString`，文本都在模块加载时量一次。运行环境在加载前把这个方法改写成对所有函数返回同一段文本时，源码文本这一条对每个函数都成立：名字与 `prototype` 两条仍然认得出真实的 `Error.prototype` / `Promise.prototype`，也仍然拦得住伪造的 `constructor`；与原生构造器同名的用户类（`class Error {}` 的实例）此时被误判为不可编码，`Date` 实例上改写的 `toJSON` 不生效、按内置形态输出。三种运行环境让原型链判定认不出没有内部槽也没有可读标签的 `Error.prototype` / `Promise.prototype` 后代，它们按自有属性编码：加载后改写 `Function.prototype.toString`（源码文本对不上）；改写原生构造器的 `name`，或在加载前用异名的 JS 类替换全局 `Error` / `Promise`（名字对不上）。有内部槽的 `Error` 实例与带标签的 `Promise` 仍报错。这些是运行环境的边界，实测后记下，不改代码。
+源码文本两处（原生构造器、内建 `toJSON`）都取自 `Function.prototype.toString`，文本都在模块加载时量一次。运行环境在加载前把这个方法改写成对所有函数返回同一段文本时，源码文本这一条对每个函数都成立：名字与 `prototype` 两条仍然认得出真实的 `Error.prototype` / `Promise.prototype`，也仍然拦得住伪造的 `constructor`；与原生构造器同名的用户类（`class Error {}` 的实例）此时被误判为不可编码，`Date` 实例上改写的 `toJSON` 不生效、按内置形态输出。三种运行环境让原型链判定认不出没有内部槽也没有可读标签的 `Error.prototype` / `Promise.prototype` 后代，它们按自有属性编码：加载后改写 `Function.prototype.toString` 且改写后的实现返回的文本与原生源码不同（例如常量），改写原生构造器的 `name`，或在加载前用异名的 JS 类替换全局 `Error` / `Promise`。前一种里判定在调用时读当时的方法，原生构造器的源码文本在模块加载时取一次：改写后的实现返回与原生源码相同的文本时照常认出，对同名用户类也返回同一段文本时用户类被误判。有内部槽的 `Error` 实例与带标签的 `Promise` 仍报错。这些是运行环境的边界，实测后记下，不改代码。
 
 带自有可枚举属性、原型链上没有标签的内置实例按自有属性编码，内部内容丢弃：原型被换成普通原型或 `null` 的 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `WeakMap` / `WeakSet` / 装箱 `BigInt` / `Symbol`，内置原型上的标签被删，`has` 与 `get` 陷阱一起谎报的 `Proxy`。装箱 `BigInt` 此时同样不报错，是 O6.6 的例外。这些值不带自有可枚举属性时仍走探针报错。
 
