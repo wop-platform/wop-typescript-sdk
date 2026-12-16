@@ -72,7 +72,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 201 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 569 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
+`tests/body-encoding.spec.ts` 的 208 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 576 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts

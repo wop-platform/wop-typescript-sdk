@@ -183,11 +183,10 @@ function hiddenTypeOf(value: object): string | undefined {
   if (value !== RegExp.prototype && slotOf(REGEXP_SOURCE, value) !== NO_SLOT) return 'RegExp';
   if (slotOf(weakMapHas, value) !== NO_SLOT) return 'WeakMap';
   if (slotOf(weakSetHas, value) !== NO_SLOT) return 'WeakSet';
-  const tag = fallbackTagOf(value);
-  if (tag === 'DOMException') return tag;
-  if (inheritsErrorPrototype(value)) return 'Error';
   // 探针穿不透的值只认标签：Proxy 包装、已分离缓冲区上的 DataView、只挂内置原型或原型链上冒用内置标签的对象
-  return HIDDEN_TAGS.has(tag) ? tag : undefined;
+  const tag = fallbackTagOf(value);
+  if (HIDDEN_TAGS.has(tag)) return tag;
+  return inheritsErrorPrototype(value) ? 'Error' : undefined;
 }
 
 /**
@@ -237,12 +236,19 @@ function visitContainer(value: object, ancestors: Set<object>): JsonValue {
   return json;
 }
 
+/**
+ * 与 `ToLength` 同：转成数字、截断、夹到 [0, 2^32−1]。显式 `Number()` 不拒绝 bigint，单独拦。
+ * 导出只为让用例直接断言上界：经 encodeJsonBody 走到上界要遍历 2^32 个元素
+ */
+export function toLength(raw: unknown): number {
+  if (typeof raw === 'bigint') throw new TypeError('BigInt 不能作数组长度');
+  return Math.min(Math.max(Math.trunc(Number(raw)), 0) || 0, 2 ** 32 - 1);
+}
+
 function visitArray(value: readonly unknown[], ancestors: Set<object>): JsonValue[] {
   const out: JsonValue[] = [];
-  // 与 ToLength 同：进入遍历时读一次长度并转成索引上限。显式 Number() 不拒绝 bigint，单独拦
-  const rawLength: unknown = value.length;
-  if (typeof rawLength === 'bigint') throw new TypeError('BigInt 不能作数组长度');
-  const length = Math.min(Math.trunc(Number(rawLength)) || 0, 2 ** 32 - 1);
+  // 与 ToLength 同：进入遍历时读一次长度并转成索引上限
+  const length = toLength(value.length);
   for (let i = 0; i < length; i++) {
     const item = visitProperty(value[i], String(i), ancestors);
     out.push(item === OMITTED ? null : item);

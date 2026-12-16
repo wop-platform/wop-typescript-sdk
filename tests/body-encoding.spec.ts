@@ -5,6 +5,7 @@ import { WopClient } from '../src/client';
 import { WopError } from '../src/error';
 import { aesGcmDecrypt, oaepUnwrap, rsaSign } from '../src/crypto';
 import { fromBase64, fromBase64Url, utf8Decode } from '../src/encode';
+import { toLength } from '../src/jsonBody';
 import type * as WopCrypto from '../src/crypto';
 import vectors from './fixtures/crypto-vectors.json';
 
@@ -458,6 +459,12 @@ describe('不可编码的值', () => {
     ['get 陷阱谎报的 Proxy 包装非空 Map', { m: new Proxy(new Map([[1, 2]]), { get: () => 0 }) }, HIDDEN('Map')],
     // 将被编成 {} 的值仍走探针：原型链上没有标签，按内部槽报错
     ['原型被换成普通原型的非空 Map', { m: Object.setPrototypeOf(new Map([['k', 'v']]), {}) }, HIDDEN('Map')],
+    ['原型被换成普通原型的非空 Set', { s: Object.setPrototypeOf(new Set(['k']), {}) }, HIDDEN('Set')],
+    ['原型被换成普通原型的 ArrayBuffer', { b: Object.setPrototypeOf(new ArrayBuffer(8), {}) }, HIDDEN('ArrayBuffer')],
+    ['原型被换成普通原型的 SharedArrayBuffer', { b: Object.setPrototypeOf(new SharedArrayBuffer(8), {}) }, HIDDEN('SharedArrayBuffer')],
+    ['原型被换成普通原型的 DataView', { d: Object.setPrototypeOf(new DataView(new ArrayBuffer(8)), {}) }, HIDDEN('DataView')],
+    ['原型被换成普通原型的 WeakMap', { w: Object.setPrototypeOf(new WeakMap([[{}, 1]]), {}) }, HIDDEN('WeakMap')],
+    ['原型被换成普通原型的 WeakSet', { w: Object.setPrototypeOf(new WeakSet([{}]), {}) }, HIDDEN('WeakSet')],
     ['原型被换成普通原型的装箱 bigint', { b: Object.setPrototypeOf(Object(10n), {}) }, BIGINT],
     ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
@@ -533,6 +540,21 @@ describe('数组长度按 ToLength 转换', () => {
     expect(await wireOf(body())).toBe(expected);
     expect(calls).toBe(1);
     expect(expected).toBe('{"v":[1]}');
+  });
+
+  it('上界 2^32−1、负数与 NaN 归 0、小数截断', () => {
+    expect(toLength(2 ** 32)).toBe(2 ** 32 - 1);
+    expect(toLength(Infinity)).toBe(2 ** 32 - 1);
+    expect(toLength(2 ** 32 - 1)).toBe(2 ** 32 - 1);
+    expect(toLength(-1)).toBe(0);
+    expect(toLength(-Infinity)).toBe(0);
+    expect(toLength(NaN)).toBe(0);
+    expect(toLength(undefined)).toBe(0);
+    expect(toLength(2.9)).toBe(2);
+    expect(toLength('2.9')).toBe(2);
+    expect(toLength(true)).toBe(1);
+    expect(() => toLength(2n)).toThrow(TypeError);
+    expect(() => toLength(Symbol('s'))).toThrow(TypeError);
   });
 
   it('length 返回 bigint 时归为配置类错误，cause 是 TypeError（与 JSON.stringify 同）', async () => {
