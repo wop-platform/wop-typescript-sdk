@@ -285,6 +285,18 @@ export class WopClient {
     if (!config.platformPublicKey || !config.platformPublicKey.trim()) {
       throw new WopError('platformPublicKey 不能为空（X.509 SPKI，PEM 或 Base64 单行）', 'parse');
     }
+    // K11：程序化路径与 JSON 路径同口径 —— maxRetryCount 拒负数/小数/NaN（否则 Math.trunc 静默改写上限），
+    // backupServerRoots 过 §3.4 validateGatewayUrl（否则 http:// 候选可明文投递）
+    const configuredMaxRetryCount = config.httpClient?.maxRetryCount;
+    if (
+      configuredMaxRetryCount !== undefined &&
+      (!Number.isInteger(configuredMaxRetryCount) || configuredMaxRetryCount < 0)
+    ) {
+      throw new WopError(`httpClient.maxRetryCount 须为非负整数: ${configuredMaxRetryCount}`, 'configuration');
+    }
+    for (const [i, root] of (config.backupServerRoots ?? []).entries()) {
+      validateGatewayUrl(root, `backupServerRoots[${i}]`);
+    }
     const {
       serverRoot: cfgRoot,
       gatewayBaseUrl,
@@ -444,9 +456,7 @@ export class WopClient {
     const transport = this.ensureTransport();
     // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
     const candidates = this.failoverCandidates(serverRoot);
-    const maxRetryCount = Math.trunc(
-      this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT,
-    );
+    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
     const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.status < 200 || resp.status >= 300) {
@@ -471,9 +481,7 @@ export class WopClient {
     }
     const transport = this.ensureTransport();
     const candidates = this.failoverCandidates(serverRoot);
-    const maxRetryCount = Math.trunc(
-      this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT,
-    );
+    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
     const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.headers['x-wop-sign'] !== undefined) {
@@ -489,9 +497,9 @@ export class WopClient {
     const out: string[] = [];
     for (const root of [primary, ...(this.config.backupServerRoots ?? [])]) {
       if (!root) continue;
-      // 与 §3.4 的 validateGatewayUrl 同口径归一：host 小写、去默认端口、去尾斜杠。
-      // 否则同一台网关的两种写法会各占一次重试预算。
-      const key = normalizeGatewayRoot(root);
+      // §3.4 validateGatewayUrl 同口径归一并复验：host 小写、去默认端口、去尾斜杠，
+      // 非法/明文 http:// 候选直接抛 configuration（堵程序化构造后改写配置绕过构造期校验）。
+      const key = validateGatewayUrl(root, 'serverRoot');
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(key);
@@ -500,13 +508,10 @@ export class WopClient {
   }
 
   /**
-   * 按候选集投递，仅在 **pre-send 失败**时切下一台（§7.3/K4）。
+   * 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
    * <p>
-   * 签名覆盖的是 path 而非 host，故同一份 draft 可投递到任意候选网关，重试不改变签名语义。
-   * 读超时（body 已发出）、HTTP 状态码、协议类错误一律不重试——非幂等 POST 重复提交风险。
-   * 未配备用网关时不接管地址、直接单次投递：此路径不发生 Failover，底层异常原样上抛
-   * （与 Java/Go/PHP/.NET 一致，不包装成 K22 消息）。
-   * <p>
+   * 签名覆盖 path 而非 host，同一份 draft 可投递任意候选；读超时、HTTP 状态码、协议类错误一律不重试。
+   * 单候选显式下发主候选地址：此路径不发生 Failover，底层异常原样上抛，不产生 K22 文案。
    * 候选集与重试上限由调用方在首个 await 前快照，迭代期间读不到被并发修改的配置。
    */
   private async sendAcrossCandidates(
@@ -761,9 +766,9 @@ function isPreSendFailure(e: unknown): boolean {
       cause?: unknown;
       phase?: unknown;
     };
-    // 适配器明确标注了阶段时以标注为准：读响应体阶段的失败发生在请求已发出之后
+    // 适配器显式声明「请求已发出」（如读响应体失败）→ 不重试；不认 connect 打标：
+    // TS 无法判别连接阶段，阶段打标不得绕开超时禁重试（K4）。
     if (candidate.phase === 'sent') return false;
-    if (candidate.phase === 'connect') return true;
     if (candidate.name === 'TimeoutError' || candidate.name === 'AbortError') {
       return false;
     }
@@ -775,19 +780,8 @@ function isPreSendFailure(e: unknown): boolean {
   return false;
 }
 
-/**
- * 网关根地址归一（与 §3.4 `validateGatewayUrl` 同口径）：scheme 小写、host 小写、
- * 去默认端口、去尾斜杠。解析失败时（程序化构造绕过校验）退回仅去尾斜杠。
- */
-function normalizeGatewayRoot(root: string): string {
-  try {
-    return validateGatewayUrl(root, 'serverRoot');
-  } catch {
-    return root.trim().replace(/\/+$/, '');
-  }
-}
-
-/** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */function lowercaseHeaders(headers: Record<string, string>): Record<string, string> {
+/** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */
+function lowercaseHeaders(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
     out[k.trim().toLowerCase()] = String(v).trim();
