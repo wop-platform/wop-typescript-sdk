@@ -88,6 +88,14 @@ class TaggedError extends Error {
     return 'TaggedError';
   }
 }
+class TaggedPromise extends Promise<number> {
+  override get [Symbol.toStringTag](): string {
+    return 'TaggedPromise';
+  }
+}
+/** 原型上的 @@toStringTag 不是字符串：读不到标签，Object.prototype.toString 也只给出 Object */
+class TaglessPromise extends Promise<number> {}
+Object.defineProperty(TaglessPromise.prototype, Symbol.toStringTag, { value: 0 });
 
 const ORIGINAL_TZ = process.env.TZ;
 function restoreTz(): void {
@@ -309,8 +317,6 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
         get: (target, key, receiver) => (key === Symbol.toStringTag ? 0 : Reflect.get(target, key, receiver)),
       }),
     }],
-    // 同 realm 的按 instanceof 报错（见「不可编码的值」表）；跨 realm 的没有内部槽，内容全在自有属性里
-    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', { e: runInNewContext('Object.setPrototypeOf({ code: 5 }, Error.prototype)') }],
     ['原型被换成普通原型的 Promise', { p: Object.setPrototypeOf(Promise.resolve(1), {}) }],
     ['Proxy 包装的 RegExp', { r: new Proxy(/x/g, {}) }],
     ['顶层空对象', {}],
@@ -464,6 +470,12 @@ describe('不可编码的值', () => {
     ['原型链挂在 Error.prototype 上的对象', Object.create(Error.prototype), HIDDEN('Error')],
     ['原型链改挂 Error.prototype 的普通对象', Object.setPrototypeOf({}, Error.prototype), HIDDEN('Error')],
     ['原型链挂在 Promise.prototype 上的对象', Object.create(Promise.prototype), HIDDEN('Promise')],
+    // Promise 与 Error 同样按原型链认，不依赖 @@toStringTag
+    ['原型上改写 @@toStringTag 的 Promise 子类', { p: TaggedPromise.resolve(1) }, HIDDEN('Promise')],
+    ['原型上 @@toStringTag 不是字符串的 Promise 子类', { p: TaglessPromise.resolve(1) }, HIDDEN('Promise')],
+    ['跨 realm、原型上改写 @@toStringTag 的 Promise 子类', runInNewContext('({ p: new (class extends Promise { get [Symbol.toStringTag]() { return "P"; } })(() => {}) })'), HIDDEN('Promise')],
+    ['原型链上没有标签的 Promise', { p: runInNewContext('Reflect.deleteProperty(Promise.prototype, Symbol.toStringTag); Promise.resolve(1)') }, HIDDEN('Promise')],
+    ['原型链挂在 Promise 子类原型上、带自有属性的对象', Object.assign(Object.create(TaggedPromise.prototype), { x: 1 }), HIDDEN('Promise')],
     // 标签只从原型链读：自有 @@toStringTag 影子与 Proxy 的 get 陷阱不再挡住回退标签
     ['影子化 @@toStringTag 的已分离缓冲区上的 DataView', { d: withOwn(detachedPair().dv, Symbol.toStringTag, 'Object') }, HIDDEN('DataView')],
     ['Proxy 包装的非空 Map，目标影子化 @@toStringTag', { m: new Proxy(withOwn(new Map([[1, 2]]), Symbol.toStringTag, 'Object'), {}) }, HIDDEN('Map')],
@@ -479,6 +491,7 @@ describe('不可编码的值', () => {
     ['原型被换成普通原型的装箱 bigint', { b: Object.setPrototypeOf(Object(10n), {}) }, BIGINT],
     ['原型链改挂 Error.prototype、带自有属性的普通对象', { e: Object.setPrototypeOf({ code: 5 }, Error.prototype) }, HIDDEN('Error')],
     ['跨 realm、原型链挂在 Error.prototype 上的对象', { e: runInNewContext('Object.setPrototypeOf({}, Error.prototype)') }, HIDDEN('Error')],
+    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', { e: runInNewContext('Object.setPrototypeOf({ code: 5 }, Error.prototype)') }, HIDDEN('Error')],
     ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error + 影子化 @@toStringTag', { e: withOwn(runInNewContext('new Error("x")'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
@@ -693,6 +706,7 @@ describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
       message: `${FAILED}undefined`,
     });
   });
+
 });
 
 describe('运行环境', () => {
