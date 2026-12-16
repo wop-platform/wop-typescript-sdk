@@ -302,6 +302,17 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['get 与 getPrototypeOf 陷阱都谎报的 Proxy', { m: new Proxy(new Map([['k', 'v']]), { get: () => 0, getPrototypeOf: () => null }) }],
     // 内容全在自有可枚举属性里的值不走探针：原型链上没有标签的内置实例按自有属性编码，内部内容丢弃
     ['原型被换成普通原型、带自有属性的非空 Map', { m: Object.assign(Object.setPrototypeOf(new Map([['k', 'v']]), {}), { note: 1 }) }],
+    ['原型被换成普通原型、带自有属性的其他内置实例', [new Set(['k']), new ArrayBuffer(8), new SharedArrayBuffer(8), new DataView(new ArrayBuffer(8)), new WeakMap([[{}, 1]]), new WeakSet([{}]), Object(Symbol('s'))].map((builtin) => Object.assign(Object.setPrototypeOf(builtin, {}), { note: 1 }))],
+    ['has 与 get 陷阱一起谎报、带自有属性的 Proxy 包装非空 Map', {
+      m: new Proxy(Object.assign(new Map([['k', 'v']]), { note: 1 }), {
+        has: () => false,
+        get: (target, key, receiver) => (key === Symbol.toStringTag ? 0 : Reflect.get(target, key, receiver)),
+      }),
+    }],
+    // 同 realm 的按 instanceof 报错（见「不可编码的值」表）；跨 realm 的没有内部槽，内容全在自有属性里
+    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', { e: runInNewContext('Object.setPrototypeOf({ code: 5 }, Error.prototype)') }],
+    ['原型被换成普通原型的 Promise', { p: Object.setPrototypeOf(Promise.resolve(1), {}) }],
+    ['Proxy 包装的 RegExp', { r: new Proxy(/x/g, {}) }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -466,6 +477,8 @@ describe('不可编码的值', () => {
     ['原型被换成普通原型的 WeakMap', { w: Object.setPrototypeOf(new WeakMap([[{}, 1]]), {}) }, HIDDEN('WeakMap')],
     ['原型被换成普通原型的 WeakSet', { w: Object.setPrototypeOf(new WeakSet([{}]), {}) }, HIDDEN('WeakSet')],
     ['原型被换成普通原型的装箱 bigint', { b: Object.setPrototypeOf(Object(10n), {}) }, BIGINT],
+    ['原型链改挂 Error.prototype、带自有属性的普通对象', { e: Object.setPrototypeOf({ code: 5 }, Error.prototype) }, HIDDEN('Error')],
+    ['跨 realm、原型链挂在 Error.prototype 上的对象', { e: runInNewContext('Object.setPrototypeOf({}, Error.prototype)') }, HIDDEN('Error')],
     ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
     ['跨 realm 的 Error + 影子化 @@toStringTag', { e: withOwn(runInNewContext('new Error("x")'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
@@ -499,6 +512,21 @@ describe('不可编码的值', () => {
   it('原型被换成普通原型、带自有属性的装箱 bigint 按自有属性编码', async () => {
     const boxed = Object.assign(Object.setPrototypeOf(Object(10n), {}), { note: 1 });
     expect(await wireOf({ b: boxed })).toBe('{"b":{"note":1}}');
+  });
+
+  it('内置原型上的 @@toStringTag 被删：带自有属性的非空 Map 按自有属性编码，不带的仍报错', async () => {
+    const tag = Object.getOwnPropertyDescriptor(Map.prototype, Symbol.toStringTag)!;
+    Reflect.deleteProperty(Map.prototype, Symbol.toStringTag);
+    try {
+      const withProp = Object.assign(new Map([['k', 'v']]), { note: 1 });
+      expect(await wireOf({ m: withProp })).toBe(JSON.stringify({ m: withProp }));
+      await expect(makeClient().buildRequest('POST', '/p', { m: new Map([['k', 'v']]) })).rejects.toMatchObject({
+        category: 'configuration',
+        message: expect.stringContaining('Map 没有忠实的 JSON 表示'),
+      });
+    } finally {
+      Object.defineProperty(Map.prototype, Symbol.toStringTag, tag);
+    }
   });
 
   it('getter 抛出的异常归为配置类错误，cause 保留原异常', async () => {
