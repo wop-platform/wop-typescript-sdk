@@ -247,6 +247,26 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     }
   }
   const shared = { n: 1 };
+  /** 类实例（自有 a = 1）：它原型上的 constructor 被改成 forged */
+  const forgedClassInstance = (forged: typeof Error | typeof Promise): object => {
+    class A {
+      a = 1;
+    }
+    Reflect.set(A.prototype, 'constructor', forged);
+    return new A();
+  };
+  /** 三层继承的类实例（自有 a = 1、b = 2）：中间层原型上的 constructor 被改成 forged */
+  const forgedMiddleInstance = (forged: typeof Error | typeof Promise): object => {
+    class Base {
+      a = 1;
+    }
+    class Mid extends Base {
+      b = 2;
+    }
+    class Leaf extends Mid {}
+    Reflect.set(Mid.prototype, 'constructor', forged);
+    return new Leaf();
+  };
   const cases: Array<[string, unknown]> = [
     ['嵌套', { a: 1, b: [{ c: 'x' }, { d: [1, [2, [3]]] }], e: { f: { g: null } } }],
     ['稀疏数组', [, 1, , 2]],
@@ -320,6 +340,13 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['原型被换成普通原型的 Promise', { p: Object.setPrototypeOf(Promise.resolve(1), {}) }],
     ['Proxy 包装的 RegExp', { r: new Proxy(/x/g, {}) }],
     ['自有 constructor 属性指向原生 Error 构造器的对象', { x: Object.defineProperty({ p: 1 }, 'constructor', { value: Error, enumerable: false }) }],
+    // 原型链上伪造的 constructor：源码文本像原生构造器不算数，这一级不是它的原型，按自有属性编码
+    ['类实例原型的 constructor 被改成原生 Error', forgedClassInstance(Error)],
+    ['类实例原型的 constructor 被改成原生 Promise', forgedClassInstance(Promise)],
+    ['三层继承、中间层 constructor 被改成原生 Error 的类实例', forgedMiddleInstance(Error)],
+    ['原型上的 constructor 指向原生 Error、带自有属性的对象', Object.assign(Object.create({ constructor: Error }), { x: 1 })],
+    ['原型上的 constructor 指向原生 Promise、带自有属性的对象', Object.assign(Object.create({ constructor: Promise }), { x: 1 })],
+    ['原型上的 constructor 指向原生 Error、无属性的对象', Object.create({ constructor: Error })],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -381,6 +408,9 @@ describe('不可编码的值', () => {
     `${FAILED}${type} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`;
   const UNPRINTABLE = '请求体不可序列化为 JSON（顶层 toJSON 返回 undefined）';
   class PayError extends Error {}
+  /** 原型上的 constructor 被删：实例与挂在它原型上的对象都只能沿原型链找到 Error.prototype */
+  class DeletedConstructorError extends Error {}
+  Reflect.deleteProperty(DeletedConstructorError.prototype, 'constructor');
 
   const cases: Array<[string, unknown, string]> = [
     ['V12 NaN', { amount: NaN }, NON_FINITE],
@@ -470,7 +500,12 @@ describe('不可编码的值', () => {
     ['原型链上的 @@toStringTag 冒用 Promise', Object.create({ [Symbol.toStringTag]: 'Promise' }), HIDDEN('Promise')],
     ['原型链挂在 Error.prototype 上的对象', Object.create(Error.prototype), HIDDEN('Error')],
     ['原型链改挂 Error.prototype 的普通对象', Object.setPrototypeOf({}, Error.prototype), HIDDEN('Error')],
+    // constructor 与这一级原型对得上才算：内置原型的真实后代仍然报错
+    ['跨 realm、原型链挂在 Error.prototype 上、带自有属性的对象', runInNewContext('Object.assign(Object.create(Error.prototype), { code: 5 })'), HIDDEN('Error')],
+    ['原型链挂在 TypeError.prototype 上、带自有属性的对象', Object.assign(Object.create(TypeError.prototype), { code: 5 }), HIDDEN('Error')],
+    ['constructor 被删、原型链挂在 Error.prototype 上、带自有属性的对象', Object.assign(Object.create(DeletedConstructorError.prototype), { code: 5 }), HIDDEN('Error')],
     ['原型链挂在 Promise.prototype 上的对象', Object.create(Promise.prototype), HIDDEN('Promise')],
+    ['跨 realm、原型链挂在 Promise.prototype 上、带自有属性的对象', runInNewContext('Object.assign(Object.create(Promise.prototype), { x: 1 })'), HIDDEN('Promise')],
     // Promise 与 Error 同样按原型链认，不依赖 @@toStringTag
     ['原型上改写 @@toStringTag 的 Promise 子类', { p: TaggedPromise.resolve(1) }, HIDDEN('Promise')],
     ['原型上 @@toStringTag 不是字符串的 Promise 子类', { p: TaglessPromise.resolve(1) }, HIDDEN('Promise')],
@@ -801,6 +836,23 @@ describe('运行环境', () => {
       expect(encodeJsonBody(withOwn({ a: 1 }, Symbol.toStringTag, 'Object'))).toBe('{"a":1}');
     } finally {
       vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it('Function.prototype.toString 被改成常量：带原型的对象照常编码，挂在 Error.prototype 上的对象仍报错', async () => {
+    const toString = vi.spyOn(Function.prototype, 'toString').mockReturnValue('function () { [native code] }');
+    vi.resetModules();
+    try {
+      const { encodeJsonBody } = await import('../src/jsonBody');
+      const instance = new (class {
+        a = 1;
+      })();
+      expect(encodeJsonBody({ a: 1 })).toBe('{"a":1}');
+      expect(encodeJsonBody(instance)).toBe('{"a":1}');
+      expect(() => encodeJsonBody(runInNewContext('Object.assign(Object.create(Error.prototype), { code: 5 })'))).toThrow(/^Error 没有忠实的 JSON 表示/);
+    } finally {
+      toString.mockRestore();
       vi.resetModules();
     }
   });

@@ -223,8 +223,9 @@ function inheritedHiddenTypeOf(value: object): 'Error' | 'Promise' | undefined {
     const constructor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
     if (typeof constructor !== 'function') continue;
     const source = Function.prototype.toString.call(constructor);
-    if (source === NATIVE_ERROR_SOURCE) return 'Error';
-    if (source === NATIVE_PROMISE_SOURCE) return 'Promise';
+    // 源码文本说明它是原生函数（排除同名的用户类），名字不依赖 toString 的格式，prototype 等于这一环说明这一环真是它的原型（排除伪造的 constructor）；源码文本命中后才读 .prototype，原生函数的 prototype 是不可写的数据属性
+    if (source === NATIVE_ERROR_SOURCE && constructor.name === 'Error' && constructor.prototype === proto) return 'Error';
+    if (source === NATIVE_PROMISE_SOURCE && constructor.name === 'Promise' && constructor.prototype === proto) return 'Promise';
   }
   return undefined;
 }
