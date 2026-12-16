@@ -125,9 +125,21 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 - **错误类目 `system` → `configuration` 及文案变更**：path 校验类错误（空 path、非 `/` 前缀、`//` 前缀、绝对 URL、含控制字符 CR/LF/NUL/DEL 等 <0x20/0x7F——错误信息只回显码点、不回显原值）由 system 调整为 configuration，文案同步变更。按 `category === 'system'` 做可重试判定的调用方需更新分支。
 - **新增恒定请求头 `x-wop-request-id`**（恒存在、恒不入签，wop-specs 附录 I）：使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加该头，否则预检（OPTIONS）失败、请求无法发出。
 
-## 预留字段
+## 网关 Failover（§7.3）
 
-- **`httpClient.maxRetryCount` / `backupServerRoots` 为预留字段，当前版本不生效**（P2）：传输层仅消费 `readTimeout` 超时（且为 fetch 总时长近似，见 transport 实现注释）；配置重试上限或备用网关根不会产生任何重试或切换行为。
+配置 `backupServerRoots`（有序备用网关根）后，请求在**连接阶段失败**时按候选集切换：
+候选集 = 主网关 + 备用网关（去重保序，host 小写、去默认端口、去尾斜杠后归一），
+实际尝试次数 ≤ `1 + min(httpClient.maxRetryCount, 候选数 - 1)`。
+签名覆盖 canonical URI（不含 host），同一份已签名请求可原样投递任一候选网关。
+
+- **可重试（仅连接阶段失败）**：DNS 解析失败、连接被拒、主机/网络不可达（沿 cause 链取 `ECONNREFUSED` 等错误码判定）。
+- **不重试**：读超时（body 已发出，防非幂等 POST 重复提交）、任何 HTTP 状态码、协议类错误；`TimeoutError` / `AbortError` 一律不重试（fetch 无法区分连接超时与读超时）。**浏览器环境无错误码 → 一律不重试**。
+- **未配置备用网关**：单候选直接投递主网关，底层异常原样上抛（不发生 Failover）。
+- **重试耗尽**：抛 `system` 类 `WopError`（cause = 最后一次异常），文案区分两种情形（K22）：
+  - 全部候选已尝试：`全部网关地址不可用（已尝试 N 个）`
+  - 因重试上限停止：`网关地址不可用（已尝试 N 个，已达重试上限 M）`
+
+构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL，违规构造期即拒（`configuration` 类）。
 
 ## 向量自测（conformance）
 
