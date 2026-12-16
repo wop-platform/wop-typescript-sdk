@@ -309,3 +309,102 @@ describe('Failover：读响应体阶段的失败不可重试', () => {
     expect(transport.urls).toHaveLength(1);
   });
 });
+
+describe('Failover：构造路径校验（K11 与 JSON 同口径）', () => {
+  const base = {
+    appKey: 'app_001',
+    suite: 'WOP-RSA3072-SHA256',
+    merchantPrivateKey: MERCH_PRIV,
+    platformPublicKey: PLAT_PUB,
+    serverRoot: PRIMARY,
+    expiredSeconds: 1800,
+  };
+
+  it('fromConfig 传负数 maxRetryCount → 构造期拒绝（不得静默产生 已尝试 0 个）', () => {
+    expect(() =>
+      WopClient.fromConfig({
+        ...base,
+        backupServerRoots: [BACKUP1],
+        httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: -1 },
+      }),
+    ).toThrow(/maxRetryCount/);
+  });
+
+  it('fromConfig 传小数 maxRetryCount → 构造期拒绝', () => {
+    expect(() =>
+      WopClient.fromConfig({
+        ...base,
+        httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 1.5 },
+      }),
+    ).toThrow(/maxRetryCount/);
+  });
+
+  it('fromConfig 传 NaN maxRetryCount → 构造期拒绝', () => {
+    expect(() =>
+      WopClient.fromConfig({
+        ...base,
+        httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: Number.NaN },
+      }),
+    ).toThrow(/maxRetryCount/);
+  });
+
+  it('fromConfig 传 http:// 备用地址 → 构造期拒绝（不得明文投递）', () => {
+    expect(() =>
+      WopClient.fromConfig({
+        ...base,
+        backupServerRoots: ['http://backup.example.com/gateway'],
+      }),
+    ).toThrow(/backupServerRoots\[0\]/);
+  });
+
+  it('fromConfig 传非 URL 备用地址 → 构造期拒绝', () => {
+    expect(() =>
+      WopClient.fromConfig({ ...base, backupServerRoots: ['not a url'] }),
+    ).toThrow(/backupServerRoots\[0\]/);
+  });
+});
+
+describe('Failover：去重后单候选与 send() 入口', () => {
+  it('候选去重后仅剩主网关 → 走单次投递，异常原样上抛（无 K22 文案）', async () => {
+    // 备用地址与主网关归一后相同：候选集 = [PRIMARY]，不发生 Failover
+    const raw = connectionRefused();
+    const transport = scriptedTransport([{ fail: raw }]);
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: PRIMARY,
+      backupServerRoots: [`${PRIMARY}/`],
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+
+    const error: unknown = await client
+      .execute('POST', '/v1/order', '{"a":1}')
+      .catch((e: unknown) => e);
+
+    expect(transport.urls).toHaveLength(1);
+    expect(error).toBe(raw);
+  });
+
+  it('send() 入口同样按候选集切换（pre-send 失败 → 备用网关）', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+
+    const result = await clientWith(transport, 3).send('POST', '/v1/order', '{"a":1}');
+
+    expect(transport.urls).toHaveLength(2);
+    expect(result.ok).toBe(true);
+  });
+
+  it('自定义 transport 打标 connect 不得绕开超时禁重试（TS 不判别连接阶段）', async () => {
+    const taggedTimeout = new WopError('请求发送失败：timeout', 'system', Object.assign(new Error('aborted'), { name: 'TimeoutError', phase: 'connect' }));
+    const transport = scriptedTransport([{ fail: taggedTimeout }, 'ok']);
+
+    await expect(
+      clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}'),
+    ).rejects.toThrow(/timeout/);
+    expect(transport.urls).toHaveLength(1);
+  });
+});
