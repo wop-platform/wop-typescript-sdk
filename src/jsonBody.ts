@@ -257,6 +257,8 @@ function visitArray(value: readonly unknown[], ancestors: Set<object>): JsonValu
     const item = visitProperty(value[i], String(i), ancestors);
     out.push(item === OMITTED ? null : item);
   }
+  // 重建的数组不继承 Array.prototype：交给 JSON.stringify 时，Array.prototype 上的 toJSON 不会再被调用一次
+  Object.setPrototypeOf(out, null);
   return out;
 }
 

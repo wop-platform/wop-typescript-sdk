@@ -679,6 +679,66 @@ describe('原始值不读 toJSON', () => {
   });
 });
 
+describe('原型上的 toJSON 每个属性位只调用一次', () => {
+  /** 临时给内置原型装 toJSON，用完即删，不外溢到其他用例；run 结束后连带返回它被调用的次数 */
+  const countPrototypeToJSON = async <T>(
+    proto: object,
+    toJSON: (receiver: unknown, key: string) => unknown,
+    run: () => Promise<T>,
+  ): Promise<{ result: T; calls: number }> => {
+    expect(Object.prototype.hasOwnProperty.call(proto, 'toJSON')).toBe(false);
+    let calls = 0;
+    // 必须是普通函数：JSON.stringify 以属性值为 this、属性名为参数调用它
+    Object.defineProperty(proto, 'toJSON', {
+      value: function (this: unknown, key: string) {
+        calls += 1;
+        return toJSON(this, key);
+      },
+      writable: true,
+      configurable: true,
+    });
+    try {
+      return { result: await run(), calls };
+    } finally {
+      Reflect.deleteProperty(proto, 'toJSON');
+    }
+  };
+  const doubleNumbers = (receiver: unknown): unknown[] => (receiver as unknown[]).map((x) => (typeof x === 'number' ? x * 2 : x));
+
+  it.each([
+    ['{a:[1]}', { a: [1] }, '{"a":[2]}'],
+    ['顶层 [1]', [1], '[2]'],
+    ['嵌套 {a:[{b:[1]}]}', { a: [{ b: [1] }] }, '{"a":[{"b":[2]}]}'],
+  ])('Array.prototype.toJSON 把数字翻倍：%s，输出与 JSON.stringify 逐字节相等', async (_, body, expected) => {
+    const { result } = await countPrototypeToJSON(Array.prototype, doubleNumbers, async () => ({ sdk: await wireOf(body), json: JSON.stringify(body) }));
+    expect(result.json).toBe(expected);
+    expect(result.sdk).toBe(result.json);
+  });
+
+  it('Array.prototype.toJSON 的调用次数与 JSON.stringify 相同', async () => {
+    const body = { a: [1], b: [2], c: [[3]] };
+    const identity = (array: unknown): unknown => array;
+    const { calls: expected } = await countPrototypeToJSON(Array.prototype, identity, async () => JSON.stringify(body));
+    expect(expected).toBe(4);
+    const { calls, result } = await countPrototypeToJSON(Array.prototype, identity, () => wireOf(body));
+    expect(result).toBe(JSON.stringify(body));
+    expect(calls).toBe(expected);
+  });
+
+  it('Object.prototype.toJSON：重建的数组不被二次调用', async () => {
+    // 数组自己的 toJSON 不是函数：JSON.stringify 不调它，数组原样进输出
+    const inner = withOwn([1], 'toJSON', undefined);
+    const body = { any: 1 };
+    const counted = await countPrototypeToJSON(Object.prototype, () => ({ a: inner }), async () => ({
+      sdk: await wireOf(body),
+      json: JSON.stringify(body),
+    }));
+    expect(counted.result.json).toBe('{"a":[1]}');
+    expect(counted.result.sdk).toBe(counted.result.json);
+    expect(counted.calls).toBe(2);
+  });
+});
+
 describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
   const FAILED = '请求体 JSON 序列化失败：';
 
