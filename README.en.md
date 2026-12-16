@@ -72,7 +72,7 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0: signature only, body sent in plaintext
-// body: strings are sent verbatim; objects / arrays / class instances are JSON.stringify'd locally (UTF-8)
+// body: strings are sent verbatim; objects / arrays / class instances are JSON-encoded locally (UTF-8; Date uses the +08:00 wall clock, see encoding rules below)
 // no body: omitted, undefined, null, or "" (JS callers) — the digest header is absent (D2)
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
 // draft.headers → send yourself; draft.wireBody → the normalized wire string
@@ -90,7 +90,13 @@ import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
 
-> **DTO encoding boundary**: the SDK uses the platform `JSON.stringify` without extra checks. `Map` / `Set` have no enumerable own properties and encode as `{}`; `NaN` / `Infinity` encode as `null`; properties with value `undefined` are dropped. For exact byte control, call `JSON.stringify` yourself and pass the string (strings are sent verbatim).
+> **DTO encoding rules (wop-specs appendix O6)**:
+>
+> - `Date` renders the +08:00 wall clock as `yyyy-MM-dd HH:mm:ss`, appending `.SSS` (milliseconds; finer parts truncated) when sub-second is nonzero. Output does not depend on the process time zone; format pure dates as strings yourself.
+> - `NaN` / `Infinity`, `BigInt`, function / symbol values (object properties, array entries, `toJSON` results), cyclic references, and invalid dates or +08:00 wall-clock years outside 0001–9999 throw a `configuration` `WopError` at build time (no signing, no network I/O).
+> - Objects whose content lives only in internal slots throw the same error: non-empty `Map` / `Set`, `WeakMap` / `WeakSet`, `RegExp`, `Error` (including subclasses), `Promise`, and `ArrayBuffer` / `SharedArrayBuffer` / `DataView` with a non-zero byte length. Convert them to plain objects or arrays first, or serialize yourself and pass the string as body.
+> - Everything else matches the platform `JSON.stringify`: empty objects, empty arrays, empty `Map` / `Set` and zero-byte buffers encode as `{}` / `[]`, never an error; `undefined` properties are dropped (array entries become `null`) and symbol keys are ignored; `TypedArray` and `Buffer` keep the platform `JSON.stringify` behavior; binary floats keep their shortest round-trip form.
+> - **JS number limits**: `Number` is IEEE-754 double; integers beyond 2^53−1 and fixed decimal digits are already lost before entering the SDK. Send exact numbers as string fields, or serialize yourself and pass the string as body (strings are sent verbatim, never JSON-encoded).
 
 ## ISV sub-merchant identity (optional, D-13)
 
