@@ -37,7 +37,7 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 
 JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。
 
-跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：内置类型统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性与自有 `Symbol.toStringTag` 影子影响。没有内部槽探针的 `Error` / `DOMException` / `Promise` 在无自有 `Symbol.toStringTag` 影子时按 `Object.prototype.toString` 的内置标签识别，有影子时同 realm 退到 `instanceof`。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
+跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：`Date`、装箱值与内置容器统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性、自有 `Symbol.toStringTag` 影子与原型上的标签 getter 影响。`Error` / `Promise` 没有可读的内部槽：同 realm 按 `instanceof`，跨 realm 按标签。探针穿不透的值（`Proxy` 包装的内置容器、已分离缓冲区上的 `DataView`、只挂内置原型或原型链上冒用内置标签的对象）按 `Object.prototype.toString` 的标签报错；自有 `Symbol.toStringTag` 影子会伪造标签，有影子时不读标签。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
 
 无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份不在 0001–9999 抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
 
@@ -51,7 +51,11 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 `Map` / `Set`（非空）、`ArrayBuffer` / `SharedArrayBuffer` / `DataView`（字节数非零）、`WeakMap` / `WeakSet`（不可枚举，判不了空集）、`RegExp`、`Error` 及其子类（含 `DOMException`）、`Promise` 的内容不经自有可枚举属性暴露，`JSON.stringify` 把它们静默编成 `{}`。预遍历按内部槽探针识别并抛 `TypeError`，跨 realm 同样成立；实例上改写的 `size` / `byteLength` 与自有 `Symbol.toStringTag` 影子不改变判定。空 `Map` / `Set` 与零字节缓冲区的 `{}` 是忠实表示，放行。`TypedArray` 与 `Buffer` 经自有可枚举属性输出，不在其列。
 
-判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`；自有 `Symbol.toStringTag` 影子的跨 realm `Error` / `Promise` 没有内部槽探针可查，同样编码为 `{}`。
+判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
+
+内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。
+
+`Proxy` 主动谎报标签时识别不了，输出 `{}`，这是语言边界：`get` 陷阱谎报的 `Proxy`；目标带自有 `Symbol.toStringTag` 影子的 `Proxy` 包装的非空 `Map` / `Set` / `ArrayBuffer` / `WeakMap`；带自有 `Symbol.toStringTag` 影子的跨 realm `Error` / `Promise`（影子挡住标签，`instanceof` 又够不到）。`Proxy` 包装的 `RegExp` 标签为 `Object`，同样输出 `{}`。
 
 ### JS 数值限制（O6.6）
 
@@ -63,7 +67,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 146 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 514 tests；覆盖率 Stmts 99.89% / Branch 99.23% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 489 个变异体击杀 463（94.68%，门禁 90%），`src/jsonBody.ts` 0 存活。
+`tests/body-encoding.spec.ts` 的 174 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 542 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts
