@@ -767,6 +767,27 @@ describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
     });
   });
 
+  // 取文案（instanceof、message、String()）自己会再抛：仍然归为配置类错误，带上原异常
+  it.each([
+    ['不能转字符串的 null 原型对象', (): unknown => Object.create(null)],
+    [
+      'message getter 会抛错的 Error 实例',
+      (): unknown => {
+        const error = new Error('boom');
+        Object.defineProperty(error, 'message', { get(): string { throw new RangeError('boom'); } });
+        return error;
+      },
+    ],
+    ['toString 会抛错的普通对象', (): unknown => ({ toString(): string { throw 1; } })],
+  ])('取文案时再抛：%s', async (_, thrownOf) => {
+    const thrown = thrownOf();
+    const rejection = await wireOf({ get x(): never { throw thrown; } }).then(
+      () => undefined,
+      (error: unknown) => error as WopError,
+    );
+    expect(rejection).toMatchObject({ name: 'WopError', category: 'configuration', message: `${FAILED}<不可读的异常>` });
+    expect(rejection?.cause).toBe(thrown);
+  });
 });
 
 describe('运行环境', () => {
