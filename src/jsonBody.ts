@@ -139,6 +139,10 @@ function visitValue(value: unknown, ancestors: Set<object>): JsonValue | typeof 
       if (time !== NO_SLOT) return formatDateTime(time);
       const unboxed = unbox(value);
       if (unboxed !== value) return visitValue(unboxed, ancestors);
+      const hidden = hiddenTypeOf(value);
+      if (hidden !== undefined) {
+        throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);
+      }
       return visitContainer(value, ancestors);
     }
     default:
@@ -225,15 +229,9 @@ function inheritedHiddenTypeOf(value: object): 'Error' | 'Promise' | undefined {
   return undefined;
 }
 
-/** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用 */
+/** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用。调用方已经判定过值可编码 */
 function visitContainer(value: object, ancestors: Set<object>): JsonValue {
   if (ancestors.has(value)) throw new TypeError('循环引用');
-  if (!Array.isArray(value) && !isPlainObjectWithData(value)) {
-    const hidden = hiddenTypeOf(value);
-    if (hidden !== undefined) {
-      throw new TypeError(`${hidden} 没有忠实的 JSON 表示：请先转成普通对象或数组，或自行序列化后以 string 传 body`);
-    }
-  }
   ancestors.add(value);
   const json = Array.isArray(value) ? visitArray(value, ancestors) : visitProperties(value, ancestors);
   ancestors.delete(value);
