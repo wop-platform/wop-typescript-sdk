@@ -1,6 +1,6 @@
 # ADR: 请求体编码保真——Date 落平台形态，不可编码值构造期报错
 
-- 状态: Accepted（PR #79，第 4 轮修订）
+- 状态: Accepted（PR #79；PR #80 第 4、5 轮修订）
 - 基线: `199871e`
 - 范围: `src/jsonBody.ts`（新增内部模块）、`src/client.ts` 的 `normalizeBody`、`tests/body-encoding.spec.ts`
 
@@ -40,7 +40,7 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 
 JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。
 
-跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：`Date`、装箱值与内置容器统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性、自有 `Symbol.toStringTag` 影子与原型上的标签 getter 影响。探针穿不透的值（`Proxy` 包装的内置容器、已分离缓冲区上的 `DataView`、只挂内置原型或原型链上冒用内置标签的对象）按标签报错：标签先从原型链读，`Proxy` 的 `get` 陷阱谎报不了；原型链上没有时读内部槽标签，自有 `Symbol.toStringTag` 影子存在时不读它。`Error` 与 `Promise` 没有可读的内部槽：原型链上挂着 `Error.prototype` / `Promise.prototype`（任意 realm，按各自原生构造器的源码文本认）即按该类型报错，不看 `Symbol.toStringTag`，子类改写它也拦得住。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
+跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：`Date`、装箱值与内置容器统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性、自有 `Symbol.toStringTag` 影子与原型上的标签 getter 影响。探针穿不透的值（`Proxy` 包装的内置容器、已分离缓冲区上的 `DataView`、只挂内置原型或原型链上冒用内置标签的对象）按标签报错：标签先从原型链读，`Proxy` 的 `get` 陷阱谎报不了；原型链上没有时读内部槽标签，自有 `Symbol.toStringTag` 影子存在时不读它。`Error` 与 `Promise` 没有可读的内部槽：原型链上挂着 `Error.prototype` / `Promise.prototype`（任意 realm）即按该类型报错，不看 `Symbol.toStringTag`，子类改写它也拦得住。沿原型链逐级读自有的 `constructor`，三个条件同时成立才认：源码文本是原生函数（排除同名的用户类），名字是 `Error` / `Promise`（不依赖源码文本的格式），它的 `prototype` 就是这一级（排除原型上伪造的 `constructor`）；前一个条件成立后才读 `prototype`，原生函数的 `prototype` 是不可写的数据属性。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
 
 无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份不在 0001–9999 抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
 
@@ -58,9 +58,11 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 判定按类型枚举：`Intl.*`、`WeakRef`、generator 对象不在清单内，仍编码为 `{}`。
 
-内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。
+内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。原型链上伪造的 `constructor`（类实例的原型、`Object.create({ constructor: Error })`）不满足 `prototype` 这一条，按自有属性编码。
 
 `get` 与 `getPrototypeOf` 陷阱一起谎报的 `Proxy` 识别不了（标签与原型链都被改写），输出 `{}`，这是语言边界；`Proxy` 包装的 `RegExp` 标签读作 `Object`，同样输出 `{}`。`has`、`get`（对 `Symbol.toStringTag`）、`ownKeys` 与 `getOwnPropertyDescriptor` 一起伪造的 `Proxy` 输出伪造的属性；只有一个陷阱谎报的 `Proxy` 仍报错。
+
+源码文本两处（原生构造器、内建 `toJSON`）都取自 `Function.prototype.toString`，文本都在模块加载时量一次。运行环境在加载前把这个方法改写成对所有函数返回同一段文本时，源码文本这一条对每个函数都成立：名字与 `prototype` 两条仍然认得出真实的 `Error.prototype` / `Promise.prototype`，也仍然拦得住伪造的 `constructor`；与原生构造器同名的用户类（`class Error {}` 的实例）此时被误判为不可编码，`Date` 实例上改写的 `toJSON` 不生效、按内置形态输出。三种运行环境让原型链判定认不出没有内部槽也没有可读标签的 `Error.prototype` / `Promise.prototype` 后代，它们按自有属性编码：加载后改写 `Function.prototype.toString`（源码文本对不上）；改写原生构造器的 `name`，或在加载前用异名的 JS 类替换全局 `Error` / `Promise`（名字对不上）。有内部槽的 `Error` 实例与带标签的 `Promise` 仍报错。这些是运行环境的边界，实测后记下，不改代码。
 
 带自有可枚举属性、原型链上没有标签的内置实例按自有属性编码，内部内容丢弃：原型被换成普通原型或 `null` 的 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `WeakMap` / `WeakSet` / 装箱 `BigInt` / `Symbol`，内置原型上的标签被删，`has` 与 `get` 陷阱一起谎报的 `Proxy`。装箱 `BigInt` 此时同样不报错，是 O6.6 的例外。这些值不带自有可枚举属性时仍走探针报错。
 
@@ -74,7 +76,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 230 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度按 `ToLength` 转换、原始值不读 `toJSON`、原型上的 `toJSON` 每个属性位只调用一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象（含带自有可枚举属性的、改写或删除标签的 `Promise` 子类）、已分离的缓冲区、快路径边界的成员、取异常文案再抛时仍归配置类错误、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 598 tests；覆盖率 Stmts 99.89% / Branch 99.24% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 487 个变异体击杀 461（94.66%，门禁 90%），`src/jsonBody.ts` 60 个变异体 0 存活，其余 26 个幸存体都在没改过的行上。
+`tests/body-encoding.spec.ts` 的 244 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度按 `ToLength` 转换、原始值不读 `toJSON`、原型上的 `toJSON` 每个属性位只调用一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象（含带自有可枚举属性的、改写或删除标签的 `Promise` 子类、`TypeError.prototype` 后代、`constructor` 被删的 `Error` 子类原型上的对象）、原型链上伪造 `constructor` 的对象与类实例、与原生构造器同名的用户类实例、已分离的缓冲区、快路径边界的成员、取异常文案再抛时仍归配置类错误、无 `SharedArrayBuffer` 的运行环境、`Function.prototype.toString` 被改成常量的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 612 tests；覆盖率 Stmts 99.89% / Branch 99.25% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 487 个变异体击杀 461（94.66%，门禁 90%），`src/jsonBody.ts` 60 个变异体 0 存活，其余 26 个幸存体都在没改过的行上。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts
