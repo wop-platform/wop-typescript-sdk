@@ -1,7 +1,7 @@
 import { loadDefault } from './config/loader';
 import type { HttpClientSettings, WopSdkConfig } from './config/types';
 import { maskConfigForLog, DEFAULT_MAX_RETRY_COUNT, DEFAULT_READ_TIMEOUT } from './config/types';
-import { joinUrl, validateApiPath } from './config/url';
+import { joinUrl, validateApiPath, validateGatewayUrl } from './config/url';
 import { WopError, SIGNATURE_FAILED, DECRYPT_FAILED } from './error';
 import { WopGatewayResponseError } from './gatewayResponseError';
 import { parseSecurityReq } from './suite';
@@ -442,8 +442,13 @@ export class WopClient {
       throw new WopError('serverRoot 未配置，无法 execute', 'configuration');
     }
     const transport = this.ensureTransport();
+    // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
+    const candidates = this.failoverCandidates(serverRoot);
+    const maxRetryCount = Math.trunc(
+      this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT,
+    );
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await this.sendWithFailover(serverRoot, draft, transport);
+    const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.status < 200 || resp.status >= 300) {
       throw new WopGatewayResponseError(resp.status, resp.body);
     }
@@ -465,8 +470,12 @@ export class WopClient {
       throw new WopError('serverRoot 未配置，无法发送（或直接消费 buildRequest 的 RequestDraft）', 'configuration');
     }
     const transport = this.ensureTransport();
+    const candidates = this.failoverCandidates(serverRoot);
+    const maxRetryCount = Math.trunc(
+      this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT,
+    );
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await this.sendWithFailover(serverRoot, draft, transport);
+    const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.headers['x-wop-sign'] !== undefined) {
       const verified = await this.verifyResponse(resp.headers, resp.body, draft.path);
       return { ...verified, status: resp.status, headers: resp.headers, body: resp.body };
@@ -477,10 +486,17 @@ export class WopClient {
   /** Failover 候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。 */
   private failoverCandidates(primary: string): string[] {
     const seen = new Set<string>();
+    const out: string[] = [];
     for (const root of [primary, ...(this.config.backupServerRoots ?? [])]) {
-      if (root) seen.add(root);
+      if (!root) continue;
+      // 与 §3.4 的 validateGatewayUrl 同口径归一：host 小写、去默认端口、去尾斜杠。
+      // 否则同一台网关的两种写法会各占一次重试预算。
+      const key = normalizeGatewayRoot(root);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
     }
-    return [...seen];
+    return out;
   }
 
   /**
@@ -490,22 +506,24 @@ export class WopClient {
    * 读超时（body 已发出）、HTTP 状态码、协议类错误一律不重试——非幂等 POST 重复提交风险。
    * 未配备用网关时不接管地址、直接单次投递：此路径不发生 Failover，底层异常原样上抛
    * （与 Java/Go/PHP/.NET 一致，不包装成 K22 消息）。
+   * <p>
+   * 候选集与重试上限由调用方在首个 await 前快照，迭代期间读不到被并发修改的配置。
    */
-  private async sendWithFailover(
-    primary: string,
+  private async sendAcrossCandidates(
+    candidates: string[],
+    maxRetryCount: number,
     draft: RequestDraft,
     transport: Transport,
   ): Promise<TransportResponse> {
-    const candidates = this.failoverCandidates(primary);
     if (candidates.length <= 1) {
       return transport.send({
         method: draft.method,
-        url: joinUrl(primary, draft.path),
+        // candidates 由 resolvedServerRoot 派生，恒 ≥ 1 项
+        url: joinUrl(candidates[0]!, draft.path),
         headers: draft.headers,
         body: draft.wireBody,
       });
     }
-    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const maxAttempts = 1 + Math.min(maxRetryCount, Math.max(0, candidates.length - 1));
     let last: unknown;
     let attempted = 0;
@@ -737,7 +755,15 @@ function isPreSendFailure(e: unknown): boolean {
   ]);
   let current: unknown = e;
   for (let depth = 0; current != null && depth < 8; depth++) {
-    const candidate = current as { code?: unknown; name?: unknown; cause?: unknown };
+    const candidate = current as {
+      code?: unknown;
+      name?: unknown;
+      cause?: unknown;
+      phase?: unknown;
+    };
+    // 适配器明确标注了阶段时以标注为准：读响应体阶段的失败发生在请求已发出之后
+    if (candidate.phase === 'sent') return false;
+    if (candidate.phase === 'connect') return true;
     if (candidate.name === 'TimeoutError' || candidate.name === 'AbortError') {
       return false;
     }
@@ -749,8 +775,19 @@ function isPreSendFailure(e: unknown): boolean {
   return false;
 }
 
-/** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */
-function lowercaseHeaders(headers: Record<string, string>): Record<string, string> {
+/**
+ * 网关根地址归一（与 §3.4 `validateGatewayUrl` 同口径）：scheme 小写、host 小写、
+ * 去默认端口、去尾斜杠。解析失败时（程序化构造绕过校验）退回仅去尾斜杠。
+ */
+function normalizeGatewayRoot(root: string): string {
+  try {
+    return validateGatewayUrl(root, 'serverRoot');
+  } catch {
+    return root.trim().replace(/\/+$/, '');
+  }
+}
+
+/** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */function lowercaseHeaders(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
     out[k.trim().toLowerCase()] = String(v).trim();

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { WopClient } from '../src/client';
+import { buildConfig } from '../src/config/configValidator';
 import { WopError } from '../src/error';
 import type { Transport, TransportRequest, TransportResponse } from '../src/transport/types';
 import vectors from './fixtures/crypto-vectors.json';
@@ -251,6 +252,60 @@ describe('Failover：无备用地址时行为不变', () => {
     // 无备用 = 不发生 Failover，错误原样上抛（与 Java/Go/PHP/.NET 一致）
     expect(error.message).toContain('ECONNREFUSED');
     expect(error.message).not.toContain('网关地址不可用');
+    expect(transport.urls).toHaveLength(1);
+  });
+});
+
+describe('Failover：候选归一化与配置校验', () => {
+  it('host 大小写与显式默认端口归一后去重（同一台网关只占一次预算）', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: 'https://Gateway.Example.com:443/gw',
+      // 同一条路径的另一种写法：小写 host + 省略默认端口
+      backupServerRoots: ['https://gateway.example.com/gw', BACKUP1],
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+    await client.execute('POST', '/v1/order', '{"a":1}');
+
+    // 主网关的等价写法不得作为第二个候选重复出现
+    expect(transport.urls).toEqual([
+      'https://gateway.example.com/gw/v1/order',
+      `${BACKUP1}/v1/order`,
+    ]);
+  });
+
+  it('小数 maxRetryCount 被 §3.4 校验拒绝（否则会多试一台）', () => {
+    expect(() =>
+      buildConfig({
+        appKey: 'app_001',
+        suite: 'WOP-RSA3072-SHA256',
+        merchantPrivateKey: MERCH_PRIV,
+        platformPublicKey: PLAT_PUB,
+        serverRoot: PRIMARY,
+        backupServerRoots: [BACKUP1, BACKUP2],
+        expiredSeconds: 1800,
+        httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 1.5 },
+      }),
+    ).toThrow(/maxRetryCount 须为整数/);
+  });
+});
+
+describe('Failover：读响应体阶段的失败不可重试', () => {
+  it('已打标 sent 的读体失败即使链上有 ECONNREFUSED 也不切网关', async () => {
+    // 适配器明确知道响应头已到：请求已发出，重试会重复提交非幂等请求
+    const bodyReadFailure = new WopError('响应体读取失败', 'system', connectionRefused());
+    Object.assign(bodyReadFailure, { phase: 'sent' });
+    const transport = scriptedTransport([{ fail: bodyReadFailure }, 'ok']);
+
+    await expect(
+      clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}'),
+    ).rejects.toThrow(/响应体读取失败/);
     expect(transport.urls).toHaveLength(1);
   });
 });

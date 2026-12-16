@@ -9,6 +9,18 @@ import type { Transport, TransportRequest, TransportResponse } from './types';
 export const MAX_RESPONSE_BYTES = 11 << 20;
 
 /**
+ * 读响应体阶段的失败：请求已发出，Failover 必须按 K4 视为不可重试。
+ * 保留原始异常为 cause，`phase` 供 client 的 pre-send 判定器直接读取。
+ */
+export class SentPhaseError extends WopError {
+  readonly phase = 'sent';
+
+  constructor(message: string, cause?: unknown) {
+    super(message, 'system', cause);
+  }
+}
+
+/**
  * fetch 原生适配器（零依赖，Node ≥18 / 浏览器）。
  */
 export class FetchTransport implements Transport {
@@ -37,7 +49,13 @@ export class FetchTransport implements Transport {
     resp.headers.forEach((value, key) => {
       headers[key.toLowerCase()] = value;
     });
-    return { status: resp.status, headers, body: await this.readBody(resp) };
+    try {
+      return { status: resp.status, headers, body: await this.readBody(resp) };
+    } catch (e) {
+      if (e instanceof WopError) throw e; // 越限等协议类错误原样上抛
+      // 响应头已到即请求已发出：读体失败标 sent，Failover 不得重试（非幂等重复提交）
+      throw new SentPhaseError(`响应体读取失败：${(e as Error).message ?? e}`, e);
+    }
   }
 
   /**
