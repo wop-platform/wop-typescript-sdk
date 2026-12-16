@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { WopClient } from '../src/client';
+import { WopClient, type ApiTestTarget } from '../src/client';
 import { canonicalRequest } from '../src/canonical';
 import { computeDigestHeader } from '../src/digest';
 import { buildDekPayload } from '../src/envelope';
@@ -669,5 +669,32 @@ describe('x-wop-sub-mch-id 子商户身份头（ISV D-13）', () => {
     const a = await client.buildRequest('POST', '/p', BODY, { ...FIXED, subMchId: 'PLF-SUB-001' });
     const b = await client.buildRequest('POST', '/p', BODY, { ...FIXED, subMchId: 'PLF-SUB-001' });
     expect(a).toEqual(b);
+  });
+});
+
+describe('平台 API 测试目标', () => {
+  it.each([
+    [{ versionNumber: 7 }, 'number:7'],
+    [{ versionStatus: 10 }, 'status:10'],
+  ] as const)('将目标写入商户签名 %j', async (target, expected) => {
+    const draft = await makeClient().buildRequest('POST', '/~wop-api-test/v1/order/create', BODY, {
+      apiTestTarget: target,
+    });
+    const header = 'x-wop-api-test-target';
+    expect(draft.headers[header]).toBe(expected);
+    const [, auth, expiry, names, signature] = draft.headers['x-wop-sign']!.split(/ |\//);
+    expect(names!.split(';')).toContain(header);
+    const signed = Object.fromEntries(names!.split(';').map((name) => [name, draft.headers[name]!]));
+    const canonical = canonicalRequest({
+      authString: `${auth}/${expiry}`, method: draft.method, path: draft.path, queryString: '', headers: signed,
+    });
+    expect(await rsaVerify(fromBase64(MERCH_PUB), fromBase64Url(signature!), utf8Encode(canonical))).toBe(true);
+  });
+
+  it.each([{}, { versionNumber: 0 }, { versionNumber: 2147483648 }, { versionStatus: 40 },
+    { versionNumber: 1, versionStatus: 10 }])('拒绝无效测试目标 %j', async (target) => {
+    await expect(makeClient().buildRequest('POST', '/p', BODY, {
+      apiTestTarget: target as ApiTestTarget,
+    })).rejects.toMatchObject({ category: 'configuration' });
   });
 });
