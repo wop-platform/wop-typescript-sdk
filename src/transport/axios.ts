@@ -25,6 +25,7 @@ export class AxiosTransport implements Transport {
         data: request.body,
         responseType: 'text',
         maxContentLength: MAX_RESPONSE_BYTES, // http 适配器流式计数，越限即断流
+        maxRedirects: 0, // §7.4.1：不跟随重定向，避免改写已签名语义
       });
       return { status: resp.status, headers: flattenHeaders(resp.headers), body: asText(resp.data) };
     } catch (e) {
