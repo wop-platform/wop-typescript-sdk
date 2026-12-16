@@ -613,7 +613,7 @@ describe('原始值不读 toJSON', () => {
   const FAILED = '请求体 JSON 序列化失败：';
 
   /** 临时给内置原型加 toJSON，用完即删，不外溢到其他用例 */
-  async function withPrototypeToJSON<T>(proto: object, toJSON: unknown, run: () => Promise<T>): Promise<T> {
+  const withPrototypeToJSON = async <T>(proto: object, toJSON: unknown, run: () => Promise<T>): Promise<T> => {
     expect(Object.prototype.hasOwnProperty.call(proto, 'toJSON')).toBe(false);
     Object.defineProperty(proto, 'toJSON', { value: toJSON, writable: true, configurable: true });
     try {
@@ -621,7 +621,7 @@ describe('原始值不读 toJSON', () => {
     } finally {
       delete (proto as { toJSON?: unknown }).toJSON;
     }
-  }
+  };
 
   it.each([
     ['Number.prototype', Number.prototype, { x: 5 }],

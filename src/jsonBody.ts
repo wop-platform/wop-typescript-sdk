@@ -108,7 +108,7 @@ function unbox(value: object): unknown {
 function visitProperty(value: unknown, key: string, ancestors: Set<object>): JsonValue | typeof OMITTED {
   // 只有对象读 toJSON：原始值没有钩子，bigint 原始值由此一律报错（O6.6）
   if (typeof value === 'object' && value !== null) {
-    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    const { toJSON } = value as { toJSON?: unknown };
     // 内建 Date.toJSON 输出 UTC ISO：不调用，留给 visitValue 取内部槽
     if (typeof toJSON === 'function' && !hasStockToJSON(value, toJSON)) value = toJSON.call(value, key);
   }
