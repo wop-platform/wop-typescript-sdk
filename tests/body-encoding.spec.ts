@@ -347,6 +347,13 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
     ['原型上的 constructor 指向原生 Error、带自有属性的对象', Object.assign(Object.create({ constructor: Error }), { x: 1 })],
     ['原型上的 constructor 指向原生 Promise、带自有属性的对象', Object.assign(Object.create({ constructor: Promise }), { x: 1 })],
     ['原型上的 constructor 指向原生 Error、无属性的对象', Object.create({ constructor: Error })],
+    // 与内置构造器同名的用户类：名字与 prototype 都对得上，只有源码文本不是原生函数
+    ['与原生构造器同名的用户类 Error 的实例', new (class Error {
+      a = 1;
+    })()],
+    ['与原生构造器同名的用户类 Promise 的实例', new (class Promise {
+      a = 1;
+    })()],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
