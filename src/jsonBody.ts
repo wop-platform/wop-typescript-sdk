@@ -98,9 +98,12 @@ function unbox(value: object): unknown {
 }
 
 function visitProperty(value: unknown, key: string, ancestors: Set<object>): JsonValue | typeof OMITTED {
-  const toJSON = (value as { toJSON?: unknown } | null | undefined)?.toJSON;
-  // 内建 Date.toJSON 输出 UTC ISO：不调用，留给 visitValue 取内部槽
-  if (typeof toJSON === 'function' && !hasStockToJSON(value, toJSON)) value = toJSON.call(value, key);
+  // 只有对象读 toJSON：原始值没有钩子，bigint 原始值由此一律报错（O6.6）
+  if (typeof value === 'object' && value !== null) {
+    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    // 内建 Date.toJSON 输出 UTC ISO：不调用，留给 visitValue 取内部槽
+    if (typeof toJSON === 'function' && !hasStockToJSON(value, toJSON)) value = toJSON.call(value, key);
+  }
   return visitValue(value, ancestors);
 }
 
@@ -173,16 +176,43 @@ function hiddenTypeOf(value: object): string | undefined {
   if (value !== RegExp.prototype && slotOf(REGEXP_SOURCE, value) !== NO_SLOT) return 'RegExp';
   if (slotOf(weakMapHas, value) !== NO_SLOT) return 'WeakMap';
   if (slotOf(weakSetHas, value) !== NO_SLOT) return 'WeakSet';
-  // 自有 @@toStringTag 会伪造标签：有影子时不读标签
-  const tag = Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) === undefined
-    ? objectTag.call(value).slice('[object '.length, -1)
-    : '';
+  const tag = fallbackTagOf(value);
   if (tag === 'DOMException') return tag;
-  // Error / Promise 没有可读的内部槽：同 realm 按 instanceof，跨 realm 只能按标签（伪造这两个标签同样报错）
-  if (value instanceof Error) return 'Error';
-  if (value instanceof Promise) return 'Promise';
+  if (inheritsErrorPrototype(value)) return 'Error';
   // 探针穿不透的值只认标签：Proxy 包装、已分离缓冲区上的 DataView、只挂内置原型或原型链上冒用内置标签的对象
   return HIDDEN_TAGS.has(tag) ? tag : undefined;
+}
+
+/**
+ * 探针穿不透的值只认标签。标签先从原型链读，Proxy 的 get 陷阱谎报不了；
+ * 原型链上没有时读内部槽标签，自有 @@toStringTag 会伪造它，有影子时不读
+ */
+function fallbackTagOf(value: object): string {
+  const chained = protoTagOf(value);
+  if (chained !== '') return chained;
+  return Object.getOwnPropertyDescriptor(value, Symbol.toStringTag) === undefined ? objectTag.call(value).slice('[object '.length, -1) : '';
+}
+
+/** 原型链上的 Symbol.toStringTag；原型为 null 或读不到字符串时返回空串 */
+function protoTagOf(value: object): string {
+  const proto = Object.getPrototypeOf(value);
+  const tag = proto === null ? undefined : Reflect.get(proto, Symbol.toStringTag, value);
+  return typeof tag === 'string' ? tag : '';
+}
+
+/** 各 realm 的 Error 构造器都是原生函数，源码文本相同 */
+const NATIVE_ERROR_SOURCE = Function.prototype.toString.call(Error);
+
+/**
+ * Error 没有可读的内部槽：原型链上挂着 Error.prototype（任意 realm）即按 Error 处理。
+ * 子类原型的 constructor 是子类自己，要往上找到 Error.prototype
+ */
+function inheritsErrorPrototype(value: object): boolean {
+  for (let proto = Object.getPrototypeOf(value); proto !== null; proto = Object.getPrototypeOf(proto)) {
+    const constructor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
+    if (typeof constructor === 'function' && Function.prototype.toString.call(constructor) === NATIVE_ERROR_SOURCE) return true;
+  }
+  return false;
 }
 
 /** ancestors 是当前路径上的祖先集：共享引用合法，只有祖先重现才是循环引用 */
@@ -202,8 +232,10 @@ function visitContainer(value: object, ancestors: Set<object>): JsonValue {
 
 function visitArray(value: readonly unknown[], ancestors: Set<object>): JsonValue[] {
   const out: JsonValue[] = [];
-  // 与 LengthOfArrayLike 同：进入遍历时读一次长度，getter / Proxy 后续改 length 不改变遍历次数
-  const { length } = value;
+  // 与 ToLength 同：进入遍历时读一次长度并转成索引上限。显式 Number() 不拒绝 bigint，单独拦
+  const rawLength: unknown = value.length;
+  if (typeof rawLength === 'bigint') throw new TypeError('BigInt 不能作数组长度');
+  const length = Math.min(Math.trunc(Number(rawLength)) || 0, 2 ** 32 - 1);
   for (let i = 0; i < length; i++) {
     const item = visitProperty(value[i], String(i), ancestors);
     out.push(item === OMITTED ? null : item);

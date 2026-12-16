@@ -21,8 +21,9 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 除 Date 与不可编码值外，预遍历产物 `JSON.stringify` 后与直接 `JSON.stringify(原值)` 逐字节相等，差分用例钉住：
 
 - 自有可枚举字符串键，键顺序沿用 JS 属性顺序；数组非下标属性与 symbol 键忽略；
-- 数组长度在进入遍历时读一次（`LengthOfArrayLike`），getter 或 `Proxy` 陷阱在读取元素时改动 `length` 不改变遍历次数；
+- 数组长度在进入遍历时按 `ToLength` 读一次：转成数字、截断、上限 2^32−1，getter 或 `Proxy` 陷阱之后改动 `length` 不改变遍历次数；`length` 返回 bigint 时报配置类错误，`JSON.stringify` 在同一处抛 `TypeError`；
 - `toJSON` 在每个属性位只调用一次并传入属性名；其返回的对象不再二次调用 `toJSON`；
+- 只有对象读 `toJSON`，原始 number / string / boolean / symbol 不经原型上的 `toJSON`；原始 bigint 一律报错（O6.6），这是与 `JSON.stringify` 的有意差异，它对 bigint 原始值也读 `toJSON`；
 - 装箱的 `Number` / `String` 走 `ToNumber` / `ToString`（`valueOf` / `toString` 改写生效），`Boolean` 取内部槽，装箱 `BigInt` / `Symbol` 报错；装箱值的自有可枚举属性忽略；
 - 数组空洞与 `undefined` 元素落 `null`，对象内 `undefined` 属性省略；顶层 `undefined` / `null` / `""` 归无 body；
 - 没有任何可枚举自有属性的对象（`{}`、空 `Map` / `Set`、零字节缓冲区、`Object.create(null)`）编码为 `{}`，空数组编码为 `[]`，均不报错。
@@ -37,13 +38,13 @@ ADR 0001 让 value 态 body 直接交给平台 `JSON.stringify`。实测该编�
 
 JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于毫秒的输入形态，V7 与「不带时区的值」在 TS 无输入形态。
 
-跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：`Date`、装箱值与内置容器统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性、自有 `Symbol.toStringTag` 影子与原型上的标签 getter 影响。`Error` / `Promise` 没有可读的内部槽：同 realm 按 `instanceof`，跨 realm 按标签。探针穿不透的值（`Proxy` 包装的内置容器、已分离缓冲区上的 `DataView`、只挂内置原型或原型链上冒用内置标签的对象）按 `Object.prototype.toString` 的标签报错；自有 `Symbol.toStringTag` 影子会伪造标签，有影子时不读标签。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
+跨 realm（`vm`、iframe）的内置对象不满足 `instanceof`：`Date`、装箱值与内置容器统一按内部槽探针识别（`Date.prototype.getTime`、装箱值的 `valueOf`、`Map` / `Set` 的 `size` getter、`ArrayBuffer` / `SharedArrayBuffer` / `DataView` 的 `byteLength` getter、`RegExp` 的 `source` getter、`WeakMap` / `WeakSet` 的 `has`），跨 realm 成立，且不受实例改写的公共属性、自有 `Symbol.toStringTag` 影子与原型上的标签 getter 影响。探针穿不透的值（`Proxy` 包装的内置容器、已分离缓冲区上的 `DataView`、只挂内置原型或原型链上冒用内置标签的对象）按标签报错：标签先从原型链读，`Proxy` 的 `get` 陷阱谎报不了；原型链上没有时读内部槽标签，自有 `Symbol.toStringTag` 影子存在时不读它。`Error` 没有可读的内部槽：原型链上挂着 `Error.prototype`（任意 realm，按原生 `Error` 构造器的源码文本认）即按 `Error` 报错。跨 realm 的内建 `toJSON` 引用不同源，改比原生函数的源码文本；改写了 `toJSON` 的函数源码不是原生文本，以改写为准；被 polyfill 过 `Date.prototype.toJSON` 的 realm 里，`Date` 按该 `toJSON` 的输出编码（即 ISO 串），这是已知的语言边界。时间点经 `Date.prototype.getTime` 取内部槽，有意不对齐实例改写的 `valueOf` / `toISOString`（`JSON.stringify` 会读它们）。
 
 无效 `Date`（`getTime()` 为 `NaN`）与 +08:00 换算后年份不在 0001–9999 抛 `TypeError`：契约形态表示不了这些值，不允许静默变形。
 
 ### 不可编码值是本地 `configuration` 类错误
 
-`NaN` / `±Infinity`、`BigInt`（含装箱）、`function` 与 `symbol` 值（任意嵌套位置，含装箱 symbol 与 `toJSON` 返回值）、循环引用（祖先路径重现；共享引用合法）、内容只在内部状态的内置对象、无效或超界日期，以及 getter / `toJSON` 抛出的异常，都在构造请求时、签名与任何网络 IO 之前抛 `WopError(..., 'configuration')`。`src/jsonBody.ts` 抛 `TypeError` 或透传调用方异常，`normalizeBody` 既有 `catch` 统一包成 `WopError` 并保留 cause；顶层 `toJSON` 返回 `undefined` 视为不可编码（与 `body=null` 归无 body 区分），走 `encoded === undefined` 分支抛 `configuration`，因调用方显式提供了 `toJSON` 却未给出 body。
+`NaN` / `±Infinity`、`BigInt`（含装箱）、`function` 与 `symbol` 值（任意嵌套位置，含装箱 symbol 与 `toJSON` 返回值）、循环引用（祖先路径重现；共享引用合法）、内容只在内部状态的内置对象、无效或超界日期，以及 getter / `toJSON` 抛出的异常，都在构造请求时、签名与任何网络 IO 之前抛 `WopError(..., 'configuration')`。`src/jsonBody.ts` 抛 `TypeError` 或透传调用方异常，`normalizeBody` 既有 `catch` 统一包成 `WopError` 并保留 cause，抛出的不是 `Error` 时文案取 `String(e)`；顶层 `toJSON` 返回 `undefined` 视为不可编码（与 `body=null` 归无 body 区分），走 `encoded === undefined` 分支抛 `configuration`，因调用方显式提供了 `toJSON` 却未给出 body。
 
 文案给出改法：`BigInt` 与内置容器提示改用 string、转成普通对象 / 数组或先自行序列化，`function` / `symbol` 提示移除该值或改用 string。
 
@@ -55,7 +56,7 @@ JS `Date` 恒为时间点，没有纯日期与无时区类型：V3 无更细于�
 
 内部槽读不到且标签为 `Map` / `Set` / `ArrayBuffer` / `SharedArrayBuffer` / `DataView` / `RegExp` / `WeakMap` / `WeakSet` / `Error` / `DOMException` / `Promise` 之一的对象一律报配置类错误，空容器也不例外（`Proxy` 包装、只挂内置原型、原型链上冒用标签）；原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象同样报配置类错误。
 
-`Proxy` 主动谎报标签时识别不了，输出 `{}`，这是语言边界：`get` 陷阱谎报的 `Proxy`；目标带自有 `Symbol.toStringTag` 影子的 `Proxy` 包装的非空 `Map` / `Set` / `ArrayBuffer` / `WeakMap`；带自有 `Symbol.toStringTag` 影子的跨 realm `Error` / `Promise`（影子挡住标签，`instanceof` 又够不到）。`Proxy` 包装的 `RegExp` 标签为 `Object`，同样输出 `{}`。
+`get` 与 `getPrototypeOf` 陷阱一起谎报的 `Proxy` 识别不了（标签与原型链都被改写），输出 `{}`，这是语言边界；`Proxy` 包装的 `RegExp` 标签读作 `Object`，同样输出 `{}`。
 
 ### JS 数值限制（O6.6）
 
@@ -67,7 +68,7 @@ JS `Number` 是 IEEE-754 双精度，超过 2^53−1 的整数在进入 SDK 前�
 
 ## 证据
 
-`tests/body-encoding.spec.ts` 的 174 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 542 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
+`tests/body-encoding.spec.ts` 的 197 个用例覆盖 V1–V6 与日期边界、跨 realm 的 `Date`、装箱值与内置容器、V11 JS 限制、V12/V14 配置类错误（同时断言 `rsaSign` 未调用、传输未发送）、V13 往返、空集与零字节缓冲区、数组长度只读一次、影子化的 `size` / `byteLength` / `@@toStringTag`、原型上改写 `Symbol.toStringTag` 的内置子类、`Proxy` 包装的内置容器（含空容器）、只挂内置原型或原型链上冒用内置标签的对象、原型链挂在 `Error.prototype` / `Promise.prototype` 上的对象、已分离的缓冲区、无 `SharedArrayBuffer` 的运行环境、与 `JSON.stringify` 的差分表、以及 `TZ=America/New_York` / `TZ=UTC` 两套进程时区下的同一组期望字节。全量 18 files / 565 tests；覆盖率 Stmts 99.89% / Branch 99.22% / Funcs 100% / Lines 99.88%，`src/jsonBody.ts` 与 `src/client.ts` 四项均 100%。变异测试 483 个变异体击杀 457（94.62%，门禁 90%），`src/jsonBody.ts` 56 个变异体 0 存活。
 
 ```bash
 pnpm exec vitest run tests/body-encoding.spec.ts

@@ -207,7 +207,7 @@ function normalizeBody(body: string | object | null | undefined): string | undef
   try {
     encoded = encodeJsonBody(body);
   } catch (e) {
-    throw new WopError(`请求体 JSON 序列化失败：${(e as Error).message}`, 'configuration', e);
+    throw new WopError(`请求体 JSON 序列化失败：${e instanceof Error ? e.message : String(e)}`, 'configuration', e);
   }
   if (encoded === undefined) throw new WopError('请求体不可序列化为 JSON（顶层 toJSON 返回 undefined）', 'configuration');
   return encoded;

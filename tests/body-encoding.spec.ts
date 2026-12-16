@@ -297,6 +297,8 @@ describe('与平台 JSON.stringify 逐字节相等（差分）', () => {
       s: withOwn(new Set(), Symbol.toStringTag, 'Object'),
       b: withOwn(new ArrayBuffer(0), Symbol.toStringTag, 'Object'),
     }],
+    ['Proxy 数组的 length 返回 2.9', { v: new Proxy([1, 2], { get(target, key, receiver) { return key === 'length' ? 2.9 : Reflect.get(target, key, receiver); } }) }],
+    ['get 与 getPrototypeOf 陷阱都谎报的 Proxy', { m: new Proxy(new Map([['k', 'v']]), { get: () => 0, getPrototypeOf: () => null }) }],
     ['顶层空对象', {}],
     ['顶层空数组', []],
     ['二进制浮点', { a: 0.1, b: 1e21, c: 1e-7, d: -0, e: Number.MAX_SAFE_INTEGER, f: 5e-324, g: 1.7976931348623157e308 }],
@@ -448,6 +450,16 @@ describe('不可编码的值', () => {
     ['原型链挂在 Error.prototype 上的对象', Object.create(Error.prototype), HIDDEN('Error')],
     ['原型链改挂 Error.prototype 的普通对象', Object.setPrototypeOf({}, Error.prototype), HIDDEN('Error')],
     ['原型链挂在 Promise.prototype 上的对象', Object.create(Promise.prototype), HIDDEN('Promise')],
+    // 标签只从原型链读：自有 @@toStringTag 影子与 Proxy 的 get 陷阱不再挡住回退标签
+    ['影子化 @@toStringTag 的已分离缓冲区上的 DataView', { d: withOwn(detachedPair().dv, Symbol.toStringTag, 'Object') }, HIDDEN('DataView')],
+    ['Proxy 包装的非空 Map，目标影子化 @@toStringTag', { m: new Proxy(withOwn(new Map([[1, 2]]), Symbol.toStringTag, 'Object'), {}) }, HIDDEN('Map')],
+    ['get 陷阱谎报的 Proxy 包装非空 Map', { m: new Proxy(new Map([[1, 2]]), { get: () => 0 }) }, HIDDEN('Map')],
+    ['跨 realm 的 Error', { e: runInNewContext('new TypeError("x")') }, HIDDEN('Error')],
+    ['跨 realm 的 Error 子类', { e: runInNewContext('new (class extends RangeError {})("x")') }, HIDDEN('Error')],
+    ['跨 realm 的 Error + 影子化 @@toStringTag', { e: withOwn(runInNewContext('new Error("x")'), Symbol.toStringTag, 'Object') }, HIDDEN('Error')],
+    ['跨 realm 的 Promise + 影子化 @@toStringTag', { p: withOwn(runInNewContext('Promise.resolve(1)'), Symbol.toStringTag, 'Object') }, HIDDEN('Promise')],
+    ['Proxy 包装的 Error', { e: new Proxy(new Error('x'), {}) }, HIDDEN('Error')],
+    ['原型链被换掉的 Error', { e: Object.setPrototypeOf(new Error('x'), Object.prototype) }, HIDDEN('Error')],
     ['原型上改写 @@toStringTag 的 Map 子类', { m: new TaggedMap([[1, 2]]) }, HIDDEN('Map')],
     ['原型上改写 @@toStringTag 的 Error 子类', { e: new TaggedError('x') }, HIDDEN('Error')],
   ];
@@ -489,6 +501,136 @@ describe('不可编码的值', () => {
       category: 'configuration',
       message: `${FAILED}tj`,
       cause: boom,
+    });
+  });
+});
+
+describe('数组长度按 ToLength 转换', () => {
+  const proxyOf = (length: () => unknown): unknown =>
+    new Proxy([1, 2], {
+      get(target, key, receiver) {
+        return key === 'length' ? length() : Reflect.get(target, key, receiver);
+      },
+    });
+
+  it('length 返回对象时 valueOf 只调用一次，与 JSON.stringify 逐字节相等', async () => {
+    let calls = 0;
+    const body = (): { v: unknown } => ({ v: proxyOf(() => ({ valueOf: () => ++calls })) });
+    calls = 0;
+    const expected = JSON.stringify(body());
+    expect(calls).toBe(1);
+    calls = 0;
+    expect(await wireOf(body())).toBe(expected);
+    expect(calls).toBe(1);
+    expect(expected).toBe('{"v":[1]}');
+  });
+
+  it('length 返回 bigint 时归为配置类错误，cause 是 TypeError（与 JSON.stringify 同）', async () => {
+    expect(() => JSON.stringify({ v: proxyOf(() => 2n) })).toThrow(TypeError);
+    const client = makeClient();
+    let sent = 0;
+    client.setTransport({
+      async send() {
+        sent += 1;
+        return { status: 200, headers: {}, body: '' };
+      },
+    });
+    const body = { v: proxyOf(() => 2n) };
+    const error: WopError = await client.buildRequest('POST', '/p', body).then(
+      () => {
+        throw new Error('应当拒绝');
+      },
+      (e: WopError) => e,
+    );
+    expect(error).toMatchObject({ name: 'WopError', category: 'configuration' });
+    expect(error.cause).toBeInstanceOf(TypeError);
+    await expect(client.execute('POST', '/p', body)).rejects.toMatchObject({ name: 'WopError', category: 'configuration' });
+    expect(sent).toBe(0);
+  });
+});
+
+describe('原始值不读 toJSON', () => {
+  const FAILED = '请求体 JSON 序列化失败：';
+
+  /** 临时给内置原型加 toJSON，用完即删，不外溢到其他用例 */
+  async function withPrototypeToJSON<T>(proto: object, toJSON: unknown, run: () => Promise<T>): Promise<T> {
+    expect(Object.prototype.hasOwnProperty.call(proto, 'toJSON')).toBe(false);
+    Object.defineProperty(proto, 'toJSON', { value: toJSON, writable: true, configurable: true });
+    try {
+      return await run();
+    } finally {
+      delete (proto as { toJSON?: unknown }).toJSON;
+    }
+  }
+
+  it.each([
+    ['Number.prototype', Number.prototype, { x: 5 }],
+    ['String.prototype', String.prototype, { x: 's' }],
+    ['Boolean.prototype', Boolean.prototype, { x: true }],
+  ])('%s 的 toJSON 改写不影响原始值，与 JSON.stringify 逐字节相等', async (_, proto, body) => {
+    await withPrototypeToJSON(proto, () => 1, async () => {
+      expect(await wireOf(body)).toBe(JSON.stringify(body));
+    });
+  });
+
+  it('Symbol.prototype 的 toJSON 改写不能绕过 symbol 报错', async () => {
+    const body = { x: Symbol('s') };
+    await withPrototypeToJSON(Symbol.prototype, () => 's', async () => {
+      expect(JSON.stringify(body)).toBe('{}');
+      await expect(wireOf(body)).rejects.toMatchObject({
+        name: 'WopError',
+        category: 'configuration',
+        message: `${FAILED}函数或 symbol 没有忠实的 JSON 表示：请从 body 中移除该值，或改用 string`,
+      });
+    });
+  });
+
+  it('BigInt.prototype 的 toJSON 改写后原始 bigint 仍按 O6.6 报错，装箱值以 toJSON 为准', async () => {
+    const primitive = { amount: 10n };
+    const boxed = { amount: Object(10n) };
+    await withPrototypeToJSON(
+      BigInt.prototype,
+      function (this: bigint) {
+        return this.toString();
+      },
+      async () => {
+        expect(JSON.stringify(primitive)).toBe('{"amount":"10"}');
+        await expect(wireOf(primitive)).rejects.toMatchObject({
+          name: 'WopError',
+          category: 'configuration',
+          message: `${FAILED}BigInt 没有忠实的 JSON 表示：请改用 string，或先自行序列化后以 string 传 body`,
+        });
+        expect(await wireOf(boxed)).toBe('{"amount":"10"}');
+      },
+    );
+  });
+});
+
+describe('序列化抛出的不是 Error 时仍归为配置类错误', () => {
+  const FAILED = '请求体 JSON 序列化失败：';
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['字符串', 'plain'],
+    [
+      'message getter 会抛错的对象',
+      {
+        get message(): string {
+          throw new RangeError('boom');
+        },
+      },
+    ],
+  ])('getter 抛出 %s', async (_, thrown) => {
+    const body = { get x(): never { throw thrown; } };
+    await expect(wireOf(body)).rejects.toMatchObject({ name: 'WopError', category: 'configuration', message: `${FAILED}${String(thrown)}` });
+  });
+
+  it('toJSON 抛出 undefined', async () => {
+    await expect(wireOf({ toJSON: (): never => { throw undefined; } })).rejects.toMatchObject({
+      name: 'WopError',
+      category: 'configuration',
+      message: `${FAILED}undefined`,
     });
   });
 });
