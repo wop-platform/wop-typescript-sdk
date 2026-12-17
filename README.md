@@ -141,6 +141,20 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 
 构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL，违规构造期即拒（`configuration` 类）。
 
+### 请求级 serverRoot 覆盖（§6/K3）
+
+`execute` / `send` 的 `options` 传 `serverRoot` 可把本次请求投递到指定网关（灰度、调试等场景），不影响全局配置：
+
+```ts
+const resp = await client.execute('POST', '/v1/order/create', body, {
+  serverRoot: 'https://gray.example.com/gateway',
+});
+```
+
+- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment），非法值调用期即抛 `configuration` 类错误。
+- 候选集整组替换为该地址：本笔不切备用网关、不重试，失败异常原样上抛（不产生 K22 文案）。
+- 空/空白回退全局配置；不传时行为与不覆盖完全一致。
+
 ## 向量自测（conformance）
 
 本仓 `tests/fixtures/crypto-vectors.json` 由 `tests/fetch-pinned.mjs` 按钉版（ref+sha256）从真源拉取，不落库、禁止手改。
