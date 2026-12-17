@@ -408,3 +408,106 @@ describe('Failover：去重后单候选与 send() 入口', () => {
     expect(transport.urls).toHaveLength(1);
   });
 });
+
+describe('请求级 serverRoot 覆盖（§6/K3）', () => {
+  const OVERRIDE = 'https://override.example.com/gateway';
+
+  it('覆盖生效：transport 只收到归一化后的覆盖地址一次', async () => {
+    const transport = scriptedTransport(['ok']);
+
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}', {
+      serverRoot: 'HTTPS://OVERRIDE.Example.com/gateway/',
+    });
+
+    expect(transport.urls).toEqual([`${OVERRIDE}/v1/order`]);
+  });
+
+  it('覆盖关闭 Failover：覆盖地址失败不切备用，异常原样上抛（无 K22 文案）', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }]);
+
+    const error: WopError = await clientWith(transport, 3)
+      .execute('POST', '/v1/order', '{"a":1}', { serverRoot: OVERRIDE })
+      .then(() => {
+        throw new Error('应失败');
+      })
+      .catch((e: unknown) => e as WopError);
+
+    expect(transport.urls).toEqual([`${OVERRIDE}/v1/order`]);
+    expect(error.message).toBe('请求发送失败：connect ECONNREFUSED');
+  });
+
+  it('非法覆盖调用期拒绝（非 HTTPS / 含 query），transport 不被调用', async () => {
+    const transport = scriptedTransport(['ok']);
+    const client = clientWith(transport, 3);
+
+    await expect(
+      client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: 'http://override.example.com' }),
+    ).rejects.toThrow(/须为 HTTPS 绝对 URL/);
+    await expect(
+      client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: `${OVERRIDE}?x=1` }),
+    ).rejects.toThrow(/不得含 query 或 fragment/);
+    expect(transport.urls).toEqual([]);
+  });
+
+  it('自定义 transport 收到完整覆盖地址（config 未配 serverRoot 也可用）', async () => {
+    const seen: string[] = [];
+    const transport: Transport = {
+      async send(request: TransportRequest): Promise<TransportResponse> {
+        seen.push(request.url);
+        return { status: 200, headers: {}, body: '' };
+      },
+    };
+    const client = WopClient.fromConfig({
+      appKey: 'app_001',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      expiredSeconds: 1800,
+      httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount: 3 },
+      transport,
+    });
+
+    const result = await client.send('POST', '/v1/order', '{"a":1}', { serverRoot: OVERRIDE });
+
+    expect(seen).toEqual([`${OVERRIDE}/v1/order`]);
+    expect(result.ok).toBe(true);
+  });
+
+  it('不覆盖零回归：候选仍来自全局配置并按序切备', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}', {});
+
+    expect(transport.urls).toEqual([`${PRIMARY}/v1/order`, `${BACKUP1}/v1/order`]);
+  });
+
+  it('空/空白覆盖回退全局配置（§6.2 合并规则），仍按序切备', async () => {
+    const transport = scriptedTransport([{ fail: connectionRefused() }, 'ok']);
+
+    await clientWith(transport, 3).execute('POST', '/v1/order', '{"a":1}', { serverRoot: '  ' });
+
+    expect(transport.urls).toEqual([`${PRIMARY}/v1/order`, `${BACKUP1}/v1/order`]);
+  });
+
+  it('覆盖与不覆盖的出向请求逐字节等价（签名只构建一次，仅 url 不同）', async () => {
+    const seen: TransportRequest[] = [];
+    const transport: Transport = {
+      async send(request: TransportRequest): Promise<TransportResponse> {
+        seen.push(request);
+        return { status: 200, headers: {}, body: '' };
+      },
+    };
+    const pin = {
+      timestamp: 1_700_000_000_000,
+      nonce: 'a'.repeat(32),
+      requestId: 'req-serverroot-compare',
+    };
+    const client = clientWith(transport, 3);
+
+    await client.execute('POST', '/v1/order', '{"a":1}', { ...pin, serverRoot: OVERRIDE });
+    await client.execute('POST', '/v1/order', '{"a":1}', pin);
+
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({ ...seen[0]!, url: `${PRIMARY}/v1/order` });
+  });
+});
