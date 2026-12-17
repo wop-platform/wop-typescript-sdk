@@ -78,6 +78,12 @@ export interface RequestOptions {
    * 防头注入/签名歧义）；trim 后不得含内部空格；trim 后长度 ≤ 128；违规抛 configuration。
    */
   subMchId?: string;
+  /**
+   * 本次请求网关根地址覆盖（§6/K3）：已设置且非空 → 候选集整组替换为该地址，经构造期
+   * 同口径校验/归一化（HTTPS 绝对 URL、去尾斜杠、拒 query/fragment），非法值调用期抛
+   * configuration；本笔备用网关与重试全关，失败异常原样上抛。空/空白回退全局配置（§6.2）。
+   */
+  serverRoot?: string;
 }
 
 /** buildRequest 产物:可直接交任意 HTTP 栈发送的(method, path, headers, wireBody) */
@@ -449,13 +455,9 @@ export class WopClient {
     body?: string | object,
     options: RequestOptions = {},
   ): Promise<VerifyResult> {
-    const serverRoot = this.resolvedServerRoot();
-    if (!serverRoot) {
-      throw new WopError('serverRoot 未配置，无法 execute', 'configuration');
-    }
-    const transport = this.ensureTransport();
     // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
-    const candidates = this.failoverCandidates(serverRoot);
+    const candidates = this.resolveCandidates(options, 'serverRoot 未配置，无法 execute');
+    const transport = this.ensureTransport();
     const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
     const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
@@ -475,12 +477,12 @@ export class WopClient {
     body?: string | object,
     options: RequestOptions = {},
   ): Promise<SendResult> {
-    const serverRoot = this.resolvedServerRoot();
-    if (!serverRoot) {
-      throw new WopError('serverRoot 未配置，无法发送（或直接消费 buildRequest 的 RequestDraft）', 'configuration');
-    }
+    // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
+    const candidates = this.resolveCandidates(
+      options,
+      'serverRoot 未配置，无法发送（或直接消费 buildRequest 的 RequestDraft）',
+    );
     const transport = this.ensureTransport();
-    const candidates = this.failoverCandidates(serverRoot);
     const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
     const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
@@ -508,6 +510,21 @@ export class WopClient {
   }
 
   /**
+   * 请求候选集（§6.2/§7.3）：serverRoot 已设置且非空时整组替换为单个覆盖地址
+   * （K3，构造期同口径校验/归一化，本笔不切备用不重试）；否则主网关 + 备用有序候选。
+   */
+  private resolveCandidates(options: RequestOptions, missingMessage: string): string[] {
+    if (options.serverRoot?.trim()) {
+      return [validateGatewayUrl(options.serverRoot, 'serverRoot')];
+    }
+    const primary = this.resolvedServerRoot();
+    if (!primary) {
+      throw new WopError(missingMessage, 'configuration');
+    }
+    return this.failoverCandidates(primary);
+  }
+
+  /**
    * 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
    * <p>
    * 签名覆盖 path 而非 host，同一份 draft 可投递任意候选；读超时、HTTP 状态码、协议类错误一律不重试。
@@ -523,7 +540,7 @@ export class WopClient {
     if (candidates.length <= 1) {
       return transport.send({
         method: draft.method,
-        // candidates 由 resolvedServerRoot 派生，恒 ≥ 1 项
+        // candidates 由覆盖或全局配置派生，恒 ≥ 1 项
         url: joinUrl(candidates[0]!, draft.path),
         headers: draft.headers,
         body: draft.wireBody,
