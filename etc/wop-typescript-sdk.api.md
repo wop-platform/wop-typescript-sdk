@@ -168,6 +168,7 @@ export interface RequestOptions {
     level?: 'L0' | 'L2';
     nonce?: string;
     requestId?: string;
+    serverRoot?: string;
     subMchId?: string;
     timestamp?: number;
 }
