@@ -51,7 +51,7 @@ export interface WopConfig {
 /** 平台 API 测试目标，按版本号或按版本状态选择。 */
 export type ApiTestTarget =
   | { versionNumber: number; versionStatus?: never }
-  | { versionNumber?: never; versionStatus: 10 | 20 | 30 };
+  | { versionNumber?: never; versionStatus: 10 | 30 };
 
 /** 请求级可选项:加密等级、签名窗口与测试注入点(生产留空走默认/CSPRNG) */
 export interface RequestOptions {
@@ -121,7 +121,7 @@ function resolveApiTestTarget(target: ApiTestTarget | undefined): string | undef
       && Number.isInteger(versionNumber) && versionNumber > 0 && versionNumber <= 2147483647) {
     return `number:${versionNumber}`;
   }
-  if (versionNumber === undefined && (versionStatus === 10 || versionStatus === 20 || versionStatus === 30)) {
+  if (versionNumber === undefined && (versionStatus === 10 || versionStatus === 30)) {
     return `status:${versionStatus}`;
   }
   throw new WopError('API 测试目标必须选择一个有效的版本号或版本类型', 'configuration');

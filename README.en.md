@@ -112,7 +112,7 @@ under the app's own identity — do not enable it early. Browser deployments wit
 ## Platform API tests
 
 `buildRequest` accepts `apiTestTarget: { versionNumber: 7 }` or
-`apiTestTarget: { versionStatus: 10 }`. Status codes 10, 20, and 30 mean draft, gray, and full release.
+`apiTestTarget: { versionStatus: 10 }`. Status codes 10 and 30 mean draft and full release.
 The SDK signs the target. The test-case runner supplies a separate platform credential, which the
 gateway verifies at the test endpoint before looking up the version. Omit this option for regular calls.
 

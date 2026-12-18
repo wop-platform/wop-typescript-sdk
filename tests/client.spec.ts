@@ -691,7 +691,7 @@ describe('平台 API 测试目标', () => {
     expect(await rsaVerify(fromBase64(MERCH_PUB), fromBase64Url(signature!), utf8Encode(canonical))).toBe(true);
   });
 
-  it.each([{}, { versionNumber: 0 }, { versionNumber: 2147483648 }, { versionStatus: 40 },
+  it.each([{}, { versionNumber: 0 }, { versionNumber: 2147483648 }, { versionStatus: 20 }, { versionStatus: 40 },
     { versionNumber: 1, versionStatus: 10 }])('拒绝无效测试目标 %j', async (target) => {
     await expect(makeClient().buildRequest('POST', '/p', BODY, {
       apiTestTarget: target as ApiTestTarget,

@@ -38,7 +38,7 @@ export type ApiTestTarget = {
     versionStatus?: never;
 } | {
     versionNumber?: never;
-    versionStatus: 10 | 20 | 30;
+    versionStatus: 10 | 30;
 };
 
 // @public

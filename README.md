@@ -112,7 +112,7 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 ## 平台 API 测试
 
 `buildRequest` 的 `apiTestTarget` 接受 `{ versionNumber: 7 }` 或 `{ versionStatus: 10 }`。
-版本类型 10、20、30 分别对应草稿、灰度、全量。SDK 将目标纳入商户签名。测试用例执行服务另行提供
+版本类型 10、30 分别对应草稿、全量。SDK 将目标纳入商户签名。测试用例执行服务另行提供
 平台凭证，网关只在测试入口校验通过后实时选版。普通商户调用省略此参数。
 
 ## 破坏性变更
