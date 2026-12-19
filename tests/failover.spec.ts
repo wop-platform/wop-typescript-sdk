@@ -449,6 +449,22 @@ describe('请求级 serverRoot 覆盖（§6/K3）', () => {
     expect(transport.urls).toEqual([]);
   });
 
+  it('覆盖含 user-info 拒绝，空 user-info 放行', async () => {
+    const transport = scriptedTransport(['ok']);
+    const client = clientWith(transport, 3);
+
+    await expect(
+      client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: 'https://u:p@override.example.com/gateway' }),
+    ).rejects.toThrow('serverRoot 不得含 user-info: https://u:p@override.example.com/gateway');
+    await expect(
+      client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: 'https://:@override.example.com/gateway' }),
+    ).rejects.toThrow('serverRoot 不得含 user-info: https://:@override.example.com/gateway');
+    expect(transport.urls).toEqual([]);
+
+    await client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: 'https://@override.example.com/gateway' });
+    expect(transport.urls).toEqual([`${OVERRIDE}/v1/order`]);
+  });
+
   it('自定义 transport 收到完整覆盖地址（config 未配 serverRoot 也可用）', async () => {
     const seen: string[] = [];
     const transport: Transport = {

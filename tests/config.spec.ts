@@ -92,6 +92,26 @@ describe('配置 JSON 解析与校验', () => {
     ).toThrowError(/backupServerRoots\[0\] 须为 HTTPS 绝对 URL/);
   });
 
+  it('serverRoot 含 user-info 拒绝，空 user-info 放行', () => {
+    expect(() =>
+      parseConfigJson(validConfigJson({ serverRoot: 'https://user:pass@gw.example.com/gateway' })),
+    ).toThrowError('serverRoot 不得含 user-info: https://user:pass@gw.example.com/gateway');
+    expect(() =>
+      parseConfigJson(validConfigJson({ serverRoot: 'https://:@gw.example.com/gateway' })),
+    ).toThrowError('serverRoot 不得含 user-info: https://:@gw.example.com/gateway');
+    expect(parseConfigJson(validConfigJson({ serverRoot: 'https://@gw.example.com/gateway' })).serverRoot).toBe(
+      'https://gw.example.com/gateway',
+    );
+  });
+
+  it('backupServerRoots 含 user-info 逐项拒绝', () => {
+    expect(() =>
+      parseConfigJson(
+        validConfigJson({ backupServerRoots: ['https://gw-backup.example.com/gateway', 'https://u@b.example.com/gateway'] }),
+      ),
+    ).toThrowError('backupServerRoots[1] 不得含 user-info: https://u@b.example.com/gateway');
+  });
+
   it('expiredSeconds 非正整数拒绝', () => {
     expect(() => parseConfigJson(validConfigJson({ expiredSeconds: 0 }))).toThrowError(
       /配置字段 expiredSeconds 类型非法/,

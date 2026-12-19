@@ -139,7 +139,7 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
   - 全部候选已尝试：`全部网关地址不可用（已尝试 N 个）`
   - 因重试上限停止：`网关地址不可用（已尝试 N 个，已达重试上限 M）`
 
-构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL，违规构造期即拒（`configuration` 类）。
+构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL（`serverRoot` 与 `backupServerRoots` 均拒绝含 user-info 的地址，空 user-info 如 `https://@host` 放行），违规构造期即拒（`configuration` 类）。
 
 ### 请求级 serverRoot 覆盖（§6/K3）
 
@@ -151,7 +151,7 @@ const resp = await client.execute('POST', '/v1/order/create', body, {
 });
 ```
 
-- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment），非法值调用期即抛 `configuration` 类错误。
+- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment、拒含 user-info），非法值调用期即抛 `configuration` 类错误。
 - 候选集整组替换为该地址：本笔不切备用网关、不重试，失败异常原样上抛（不产生 K22 文案）。
 - 空/空白回退全局配置；不传时行为与不覆盖完全一致。
 
