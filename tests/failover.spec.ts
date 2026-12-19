@@ -446,6 +446,9 @@ describe('请求级 serverRoot 覆盖（§6/K3）', () => {
     await expect(
       client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: `${OVERRIDE}?x=1` }),
     ).rejects.toThrow(/不得含 query 或 fragment/);
+    await expect(
+      client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: 'http://u:p@override.example.com' }),
+    ).rejects.toThrow('serverRoot 须为 HTTPS 绝对 URL: http://override.example.com/');
     expect(transport.urls).toEqual([]);
   });
 

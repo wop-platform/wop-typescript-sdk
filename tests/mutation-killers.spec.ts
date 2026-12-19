@@ -674,8 +674,8 @@ describe('loader/url：加载与校验文案全等 + path 边界（2026-10 增�
   });
 
   it('validateGatewayUrl 四态文案全等 + configuration', () => {
-    expectThrow(() => validateGatewayUrl('', 'serverRoot'), 'serverRoot 不是合法 URL: ', 'configuration');
-    expectThrow(() => validateGatewayUrl('not-a-url', 'serverRoot'), 'serverRoot 不是合法 URL: not-a-url', 'configuration');
+    expectThrow(() => validateGatewayUrl('', 'serverRoot'), 'serverRoot 不是合法 URL', 'configuration');
+    expectThrow(() => validateGatewayUrl('not-a-url', 'serverRoot'), 'serverRoot 不是合法 URL', 'configuration');
     expectThrow(() => validateGatewayUrl('http://gw.test', 'serverRoot'), 'serverRoot 须为 HTTPS 绝对 URL: http://gw.test', 'configuration');
     expectThrow(() => validateGatewayUrl('https://gw.test?q=1', 'serverRoot'), 'serverRoot 不得含 query 或 fragment: https://gw.test?q=1', 'configuration');
   });

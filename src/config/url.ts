@@ -3,28 +3,35 @@ import { WopError } from '../error';
 /** K20：HTTPS 绝对 URL，拒绝 query/fragment */
 export function validateGatewayUrl(value: string | null | undefined, fieldName: string): string {
   if (value == null || value.trim() === '') {
-    throw new WopError(`${fieldName} 不是合法 URL: ${value ?? ''}`, 'configuration');
+    throw new WopError(`${fieldName} 不是合法 URL`, 'configuration');
   }
   const trimmed = value.trim();
   let url: URL;
   try {
     url = new URL(trimmed);
   } catch {
-    throw new WopError(`${fieldName} 不是合法 URL: ${trimmed}`, 'configuration');
+    throw new WopError(`${fieldName} 不是合法 URL`, 'configuration');
   }
-  if (url.protocol !== 'https:') {
-    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${trimmed}`, 'configuration');
-  }
-  if (url.search !== '' || url.hash !== '') {
-    throw new WopError(`${fieldName} 不得含 query 或 fragment: ${trimmed}`, 'configuration');
+  if (!url.hostname) {
+    throw new WopError(`${fieldName} 不是合法 URL`, 'configuration');
   }
   // WHATWG URL 会吞掉空 user-info（https://@host）与仅密码分隔符（https://:@host），需回看原串 authority
-  const rawUserInfo = /^https:\/\/([^/?#]*)@/i.exec(trimmed)?.[1] ?? '';
-  if (url.username !== '' || url.password !== '' || rawUserInfo !== '') {
-    throw new WopError(
-      url.hostname ? `${fieldName} 不得含 user-info: ${url.hostname}` : `${fieldName} 不得含 user-info`,
-      'configuration',
-    );
+  const rawUserInfo = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)@/i.exec(trimmed)?.[1] ?? '';
+  const hasUserInfo = url.username !== '' || url.password !== '' || rawUserInfo !== '';
+  const echo = (): string => {
+    if (!hasUserInfo) return trimmed;
+    url.username = '';
+    url.password = '';
+    return url.href;
+  };
+  if (url.protocol !== 'https:') {
+    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${echo()}`, 'configuration');
+  }
+  if (url.search !== '' || url.hash !== '') {
+    throw new WopError(`${fieldName} 不得含 query 或 fragment: ${echo()}`, 'configuration');
+  }
+  if (hasUserInfo) {
+    throw new WopError(`${fieldName} 不得含 user-info: ${url.hostname}`, 'configuration');
   }
   let normalized = `https://${url.hostname.toLowerCase()}`;
   if (url.port) {

@@ -119,6 +119,36 @@ describe('配置 JSON 解析与校验', () => {
     expect(message).not.toContain('8443');
   });
 
+  it('非 user-info 拒绝消息剥离凭据后回显地址，无法解析时不回显', () => {
+    const cases: Array<[string, string]> = [
+      ['http://user:pw@gw.example.com', 'serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com/'],
+      ['https://user:pw@gw.example.com/path?x=1', 'serverRoot 不得含 query 或 fragment: https://gw.example.com/path?x=1'],
+      ['https://user:pw@gw.example.com?x=1', 'serverRoot 不得含 query 或 fragment: https://gw.example.com/?x=1'],
+    ];
+    for (const [raw, expected] of cases) {
+      let err: unknown;
+      try {
+        parseConfigJson(validConfigJson({ serverRoot: raw }));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(WopError);
+      const message = (err as WopError).message;
+      expect(message).toBe(expected);
+      expect(message).not.toContain('user:pw');
+    }
+    for (const raw of ['not-a-url', 'https://user:pw@']) {
+      let err: unknown;
+      try {
+        parseConfigJson(validConfigJson({ serverRoot: raw }));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(WopError);
+      expect((err as WopError).message).toBe('serverRoot 不是合法 URL');
+    }
+  });
+
   it('backupServerRoots 含 user-info 逐项拒绝', () => {
     expect(() =>
       parseConfigJson(
