@@ -95,13 +95,28 @@ describe('配置 JSON 解析与校验', () => {
   it('serverRoot 含 user-info 拒绝，空 user-info 放行', () => {
     expect(() =>
       parseConfigJson(validConfigJson({ serverRoot: 'https://user:pass@gw.example.com/gateway' })),
-    ).toThrowError('serverRoot 不得含 user-info: https://user:pass@gw.example.com/gateway');
+    ).toThrowError('serverRoot 不得含 user-info: gw.example.com');
     expect(() =>
       parseConfigJson(validConfigJson({ serverRoot: 'https://:@gw.example.com/gateway' })),
-    ).toThrowError('serverRoot 不得含 user-info: https://:@gw.example.com/gateway');
+    ).toThrowError('serverRoot 不得含 user-info: gw.example.com');
     expect(parseConfigJson(validConfigJson({ serverRoot: 'https://@gw.example.com/gateway' })).serverRoot).toBe(
       'https://gw.example.com/gateway',
     );
+  });
+
+  it('user-info 拒绝消息只报 host，不含凭据与端口', () => {
+    const raw = 'https://u:p@gw.example.com:8443/gateway';
+    let err: unknown;
+    try {
+      parseConfigJson(validConfigJson({ serverRoot: raw }));
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(WopError);
+    const message = (err as WopError).message;
+    expect(message).toBe('serverRoot 不得含 user-info: gw.example.com');
+    expect(message).not.toContain('u:p');
+    expect(message).not.toContain('8443');
   });
 
   it('backupServerRoots 含 user-info 逐项拒绝', () => {
@@ -109,13 +124,13 @@ describe('配置 JSON 解析与校验', () => {
       parseConfigJson(
         validConfigJson({ backupServerRoots: ['https://gw-backup.example.com/gateway', 'https://u@b.example.com/gateway'] }),
       ),
-    ).toThrowError('backupServerRoots[1] 不得含 user-info: https://u@b.example.com/gateway');
+    ).toThrowError('backupServerRoots[1] 不得含 user-info: b.example.com');
   });
 
   it('serverRoot 大小写混合 scheme 下 user-info 拒绝，大写空 user-info 放行', () => {
     for (const raw of ['HTTPS://:@gw.example.com/gateway', 'Https://:@gw.example.com/gateway']) {
       expect(() => parseConfigJson(validConfigJson({ serverRoot: raw }))).toThrowError(
-        `serverRoot 不得含 user-info: ${raw}`,
+        'serverRoot 不得含 user-info: gw.example.com',
       );
     }
     expect(
