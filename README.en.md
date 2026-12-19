@@ -119,6 +119,13 @@ absent and behavior is byte-identical to earlier versions (AC-20).
 under the app's own identity — do not enable it early. Browser deployments with an exact CORS allowlist must add
 `x-wop-sub-mch-id` to `Access-Control-Allow-Headers`.
 
+## Platform API tests
+
+`buildRequest` accepts `apiTestTarget: { versionNumber: 7 }` or
+`apiTestTarget: { versionStatus: 10 }`. Status codes 10 and 30 mean draft and full release.
+The SDK signs the target. The test-case runner supplies a separate platform credential, which the
+gateway verifies at the test endpoint before looking up the version. Omit this option for regular calls.
+
 ## Vector self-test (conformance)
 
 `tests/fixtures/crypto-vectors.json` is fetched by `tests/fetch-pinned.mjs` from the upstream source at a pinned ref (verified by sha256), never committed, and must not be hand-edited.

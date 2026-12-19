@@ -49,10 +49,17 @@ export interface WopConfig {
   transport?: Transport;
 }
 
+/** 平台 API 测试目标，按版本号或按版本状态选择。 */
+export type ApiTestTarget =
+  | { versionNumber: number; versionStatus?: never }
+  | { versionNumber?: never; versionStatus: 10 | 30 };
+
 /** 请求级可选项:加密等级、签名窗口与测试注入点(生产留空走默认/CSPRNG) */
 export interface RequestOptions {
   /** L0 明文（默认）/ L2 数字信封 */
   level?: 'L0' | 'L2';
+  /** 平台测试用例专用。目标写入签名头，网关另行验证平台签发的测试凭证。 */
+  apiTestTarget?: ApiTestTarget;
   /** 签名有效窗口（秒），默认 1800 */
   expiredSeconds?: number;
   /** 测试注入点：生产留空走系统时钟 */
@@ -110,6 +117,21 @@ export interface SendResult extends VerifyResult {
   status: number;
   headers: Record<string, string>;
   body: string;
+}
+
+function resolveApiTestTarget(target: ApiTestTarget | undefined): string | undefined {
+  if (target === undefined) {
+    return undefined;
+  }
+  const { versionNumber, versionStatus } = target ?? {};
+  if (versionStatus === undefined && versionNumber !== undefined
+      && Number.isInteger(versionNumber) && versionNumber > 0 && versionNumber <= 2147483647) {
+    return `number:${versionNumber}`;
+  }
+  if (versionNumber === undefined && (versionStatus === 10 || versionStatus === 30)) {
+    return `status:${versionStatus}`;
+  }
+  throw new WopError('API 测试目标必须选择一个有效的版本号或版本类型', 'configuration');
 }
 
 /** 默认签名有效窗口（秒），RequestOptions.expiredSeconds 缺省值 */
@@ -368,6 +390,7 @@ export class WopClient {
     const resolvedRequestId = resolveRequestId(options.requestId);
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
+    const apiTestTarget = resolveApiTestTarget(options.apiTestTarget);
     if (level === 'L2' && !hasBody) {
       throw new WopError('L2 加密需要非空 body', 'configuration');
     }
@@ -383,6 +406,9 @@ export class WopClient {
     // ISV D-13：签名前写入 → signedHeaders（Object.keys 排序）自动包含；缺席 = 应用自身身份
     if (resolvedSubMchId !== null) {
       headers[SUB_MCH_ID_HEADER] = resolvedSubMchId;
+    }
+    if (apiTestTarget !== undefined) {
+      headers['x-wop-api-test-target'] = apiTestTarget;
     }
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
