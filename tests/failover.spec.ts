@@ -44,19 +44,63 @@ function readTimeout(): WopError {
   return new WopError('请求发送失败：timeout', 'system', inner);
 }
 
-function clientWith(transport: Transport, maxRetryCount: number): WopClient {
+function clientWith(
+  transport: Transport,
+  maxRetryCount: number,
+  serverRoot = PRIMARY,
+  backupServerRoots: string[] = [BACKUP1, BACKUP2],
+): WopClient {
   // 经 fromConfig 构造：注入的 transport 由 fromConfig 显式 setTransport 生效
   return WopClient.fromConfig({
     appKey: 'app_001',
     suite: 'WOP-RSA3072-SHA256',
     merchantPrivateKey: MERCH_PRIV,
     platformPublicKey: PLAT_PUB,
-    serverRoot: PRIMARY,
-    backupServerRoots: [BACKUP1, BACKUP2],
+    serverRoot,
+    backupServerRoots,
     expiredSeconds: 1800,
     httpClient: { connectTimeout: 10_000, readTimeout: 30_000, maxRetryCount },
     transport,
   });
+}
+
+/** 解析不出域名的带凭据畸形地址；拒绝文案全表见 tests/config.spec.ts 的 CREDENTIAL_MALFORMED */
+const CREDENTIAL_MALFORMED_ROOTS = [
+  'https://u:p@',
+  '/user:pw@host',
+  'https://u:p@/gateway',
+  'https:/user:pw@host',
+  'https:///user:pw@host',
+  'https:/:pw@gateway',
+  'https:/user:pw@host?x=1',
+  'http:/user:pw@host',
+  'foo://u:p@gw.example.com',
+  'foo:///user:pw@host',
+];
+
+/** 标签本身含 user，掩掉标签后才查得到凭据 */
+function expectNoCredentials(message: string): void {
+  expect(message.replace(/不得含 [^:]+/, '')).not.toMatch(/user|pw|u:p|:p@/);
+}
+
+/** execute 必须以 configuration 类拒绝，消息不含凭据，且零投递 */
+async function executeRejection(
+  client: WopClient,
+  transport: Transport & { urls: string[] },
+  options: { serverRoot?: string } = {},
+): Promise<WopError> {
+  const error: WopError = await client
+    .execute('POST', '/v1/order', '{"a":1}', options)
+    .then(() => {
+      throw new Error('应失败');
+    })
+    .catch((e: unknown) => e as WopError);
+
+  expect(error).toBeInstanceOf(WopError);
+  expect(error.category).toBe('configuration');
+  expectNoCredentials(error.message);
+  expect(transport.urls).toEqual([]);
+  return error;
 }
 
 describe('Failover：候选集与切换（§7.3）', () => {
@@ -362,6 +406,33 @@ describe('Failover：构造路径校验（K11 与 JSON 同口径）', () => {
       WopClient.fromConfig({ ...base, backupServerRoots: ['not a url'] }),
     ).toThrow(/backupServerRoots\[0\]/);
   });
+
+  it('程序化 serverRoot 为带凭据的畸形地址：构造不校验，首次 execute 拒绝且零投递', async () => {
+    for (const raw of CREDENTIAL_MALFORMED_ROOTS) {
+      const transport = scriptedTransport(['ok']);
+      const error = await executeRejection(clientWith(transport, 3, raw), transport);
+      expect(error.message.startsWith('serverRoot ')).toBe(true);
+    }
+  });
+
+  it('备用网关 [0]/[1] 为带凭据的畸形地址：构造期即拒，消息不含凭据', () => {
+    for (const raw of CREDENTIAL_MALFORMED_ROOTS) {
+      for (const backupServerRoots of [[raw], [BACKUP1, raw]]) {
+        const transport = scriptedTransport(['ok']);
+        let err: unknown;
+        try {
+          clientWith(transport, 3, PRIMARY, backupServerRoots);
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(WopError);
+        const message = (err as WopError).message;
+        expect(message.startsWith(`backupServerRoots[${backupServerRoots.length - 1}] `)).toBe(true);
+        expectNoCredentials(message);
+        expect(transport.urls).toEqual([]);
+      }
+    }
+  });
 });
 
 describe('Failover：去重后单候选与 send() 入口', () => {
@@ -484,6 +555,14 @@ describe('请求级 serverRoot 覆盖（§6/K3）', () => {
     expect(error.message).toBe('serverRoot 不得含 user-info: override.example.com');
     expect(error.message).not.toContain('u:p');
     expect(transport.urls).toEqual([]);
+  });
+
+  it('覆盖为带凭据的畸形地址：拒绝、消息不含凭据、零投递', async () => {
+    for (const raw of CREDENTIAL_MALFORMED_ROOTS) {
+      const transport = scriptedTransport(['ok']);
+      const error = await executeRejection(clientWith(transport, 3), transport, { serverRoot: raw });
+      expect(error.message.startsWith('serverRoot ')).toBe(true);
+    }
   });
 
   it('覆盖大小写混合 scheme 下 user-info 拒绝零投递，大写空 user-info 放行归一', async () => {

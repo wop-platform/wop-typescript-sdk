@@ -7,6 +7,7 @@ import {
   loadDefault,
   clearCache,
   parseConfigJson,
+  buildConfig,
   joinUrl,
   validateApiPath,
   CONFIG_FILE_ENV,
@@ -45,6 +46,41 @@ function writeTempConfig(content: string): string {
   const file = path.join(dir, 'wopSdkConfig.json');
   fs.writeFileSync(file, content, 'utf8');
   return file;
+}
+
+/** 解析不出域名的带凭据畸形地址 → serverRoot 的拒绝文案（JSON、文件、buildConfig 入口共用） */
+const CREDENTIAL_MALFORMED: ReadonlyArray<readonly [raw: string, message: string]> = [
+  // 解析器抛错：只报类别
+  ['https://u:p@', 'serverRoot 不是合法 URL'],
+  ['/user:pw@host', 'serverRoot 不是合法 URL'],
+  ['https://u:p@/gateway', 'serverRoot 不是合法 URL'],
+  // 少斜杠的写法被 WHATWG 解析成 userinfo + host：只报 host
+  ['https:/user:pw@host', 'serverRoot 不得含 user-info: host'],
+  ['https:///user:pw@host', 'serverRoot 不得含 user-info: host'],
+  ['https:/:pw@gateway', 'serverRoot 不得含 user-info: gateway'],
+  // 其余类别回显剥离凭据后的地址
+  ['https:/user:pw@host?x=1', 'serverRoot 不得含 query 或 fragment: https://host/?x=1'],
+  ['http:/user:pw@host', 'serverRoot 须为 HTTPS 绝对 URL: http://host/'],
+  ['foo://u:p@gw.example.com', 'serverRoot 须为 HTTPS 绝对 URL: foo://gw.example.com'],
+  // host 为空且原串含 @：只报类别
+  ['foo:///user:pw@host', 'serverRoot 不是合法 URL'],
+];
+
+/** 取拒绝文案；未抛错即断言失败 */
+function rejection(fn: () => unknown): string {
+  let err: unknown;
+  try {
+    fn();
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(WopError);
+  return (err as WopError).message;
+}
+
+/** 标签本身含 user，掩掉标签后才查得到凭据 */
+function expectNoCredentials(message: string): void {
+  expect(message.replace(/不得含 [^:]+/, '')).not.toMatch(/user|pw|u:p|:p@/);
 }
 
 describe('配置 JSON 解析与校验', () => {
@@ -119,7 +155,7 @@ describe('配置 JSON 解析与校验', () => {
     expect(message).not.toContain('8443');
   });
 
-  it('非 user-info 拒绝消息剥离凭据后回显地址，无法解析时不回显', () => {
+  it('非 user-info 拒绝消息剥离凭据后回显地址，含 @ 无法解析时不回显', () => {
     const cases: Array<[string, string]> = [
       ['http://user:pw@gw.example.com', 'serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com/'],
       ['https://user:pw@gw.example.com/path?x=1', 'serverRoot 不得含 query 或 fragment: https://gw.example.com/path?x=1'],
@@ -137,16 +173,81 @@ describe('配置 JSON 解析与校验', () => {
       expect(message).toBe(expected);
       expect(message).not.toContain('user:pw');
     }
-    for (const raw of ['not-a-url', 'https://user:pw@']) {
-      let err: unknown;
-      try {
-        parseConfigJson(validConfigJson({ serverRoot: raw }));
-      } catch (e) {
-        err = e;
-      }
-      expect(err).toBeInstanceOf(WopError);
-      expect((err as WopError).message).toBe('serverRoot 不是合法 URL');
+    expect(rejection(() => parseConfigJson(validConfigJson({ serverRoot: 'https://user:pw@' })))).toBe(
+      'serverRoot 不是合法 URL',
+    );
+  });
+
+  it('不含 @ 的解析失败输入：拒绝文案与改动前相同（回显原地址）', () => {
+    for (const raw of [
+      'https://gw.example.com:abc/gateway',
+      'gw.example.com/gateway',
+      '//gw.example.com/gateway',
+      'https://gw.example.com:99999/gateway',
+      'https://gw example.com/gateway',
+      'https://[::1/gateway',
+    ]) {
+      expect(rejection(() => parseConfigJson(validConfigJson({ serverRoot: raw })))).toBe(
+        `serverRoot 不是合法 URL: ${raw}`,
+      );
     }
+  });
+
+  it('解析不出 host：原串含 @ 只报类别，不含 @ 的 foo:// 文案与改动前相同', () => {
+    for (const raw of ['foo:///user:pw@host', 'x:/user:pw@host']) {
+      expect(rejection(() => parseConfigJson(validConfigJson({ serverRoot: raw })))).toBe('serverRoot 不是合法 URL');
+    }
+    expect(rejection(() => parseConfigJson(validConfigJson({ serverRoot: 'foo://' })))).toBe(
+      'serverRoot 须为 HTTPS 绝对 URL: foo://',
+    );
+  });
+
+  it('带凭据的畸形地址：JSON、文件加载、buildConfig 逐入口拒绝，消息不含凭据', () => {
+    const file = writeTempConfig('{}');
+    for (const [raw, expected] of CREDENTIAL_MALFORMED) {
+      const json = validConfigJson({ serverRoot: raw });
+      fs.writeFileSync(file, json);
+      for (const message of [
+        rejection(() => parseConfigJson(json)),
+        rejection(() => load(file)),
+        rejection(() => buildConfig(JSON.parse(json))),
+      ]) {
+        expect(message).toBe(expected);
+        expectNoCredentials(message);
+      }
+    }
+  });
+
+  it('备用网关 [0]/[1] 带凭据的畸形地址：JSON 与 buildConfig 逐项拒绝，消息不含凭据', () => {
+    const good = 'https://gw-backup.example.com/gateway';
+    for (const [raw, expected] of CREDENTIAL_MALFORMED) {
+      for (const backupServerRoots of [[raw], [good, raw]]) {
+        const want = expected.replace('serverRoot', `backupServerRoots[${backupServerRoots.length - 1}]`);
+        const json = validConfigJson({ backupServerRoots });
+        for (const message of [
+          rejection(() => parseConfigJson(json)),
+          rejection(() => buildConfig(JSON.parse(json))),
+        ]) {
+          expect(message).toBe(want);
+          expectNoCredentials(message);
+        }
+      }
+    }
+  });
+
+  it(':@ 经控制符、制表符、反斜杠或少斜杠变形后仍按非空 userinfo 拒绝', () => {
+    for (const raw of [
+      '\u0001https://:@gateway\\gateway',
+      'ht\ttps://:@gateway',
+      'https::@gateway',
+      'https:\\:@gateway\\gateway',
+    ]) {
+      const message = rejection(() => parseConfigJson(validConfigJson({ serverRoot: raw })));
+      expect(message).toBe('serverRoot 不得含 user-info: gateway');
+      expectNoCredentials(message);
+    }
+    // 空 userinfo 的同款变形照旧放行
+    expect(parseConfigJson(validConfigJson({ serverRoot: 'ht\ttps://@gateway' })).serverRoot).toBe('https://gateway');
   });
 
   it('backupServerRoots 含 user-info 逐项拒绝', () => {
