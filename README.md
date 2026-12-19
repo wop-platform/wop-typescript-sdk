@@ -51,7 +51,7 @@ const client = new WopClient({
 });
 
 // L0 明文请求 + 自动验签解密响应
-const resp = await client.send('POST', '/v1/order/create', JSON.stringify({ amount: 100 }));
+const resp = await client.send('POST', '/v1/order/create', { amount: 100 }); // 对象自动 JSON 编码
 if (resp.ok) {
   console.log(resp.plaintext);         // 已验签 + 已解密的响应明文
 }
@@ -74,8 +74,10 @@ const result = await client.verifyCallback(callbackHeaders, callbackBody, callba
 
 ```ts
 // L0：仅签名，body 明文上送
+// body：字符串按原文发送；对象 / 数组 / class 实例由 SDK 本地编码为 UTF-8 JSON（Date 按 +08:00 墙钟，见下方编码规则）
+// 无 body：省略、undefined、null、""（JS 调用方）——digest 头随之缺席（D2）
 const draft = await client.buildRequest('POST', '/v1/order/create', body);
-// draft.headers → 自行携带发送；draft.wireBody → 原 body
+// draft.headers → 自行携带发送；draft.wireBody → 归一后的 wire 字符串
 
 // L2：全文数字信封（AES-256-GCM + RSA-OAEP 包 DEK）
 const draftL2 = await client.buildRequest('POST', '/v1/order/create', body, { level: 'L2' });
@@ -89,6 +91,14 @@ const draftGet = await client.buildRequest('GET', '/v1/order/query');
 import { AxiosTransport } from '@wanlianyida/wop-typescript-sdk/axios';
 client.setTransport(new AxiosTransport());
 ```
+
+> **DTO 编码规则（wop-specs 附录 O6）**：
+>
+> - `Date` 按 +08:00 墙钟输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零时追加 `.SSS`（毫秒，更细部分截断），与运行进程时区无关；纯日期请自行格式化为字符串。
+> - `NaN` / `Infinity`、`BigInt`、值为 function / symbol 的属性与数组元素（含 `toJSON` 的返回值）、循环引用、无效或 +08:00 墙钟年份不在 0001–9999 的 `Date`，在构造期抛 `configuration` 类 `WopError`（不签名、不联网）。
+> - 内容只在内部状态的对象同样抛错：非空 `Map` / `Set`、`WeakMap` / `WeakSet`、`RegExp`、`Error`（含子类）、`Promise`、字节数非零的 `ArrayBuffer` / `SharedArrayBuffer` / `DataView`。请先转成普通对象或数组，或自行序列化后以字符串传 body。
+> - 其余值同平台 `JSON.stringify`：空对象、空数组、空 `Map` / `Set`、零字节缓冲区编码为 `{}` / `[]`，不报错；值为 `undefined` 的属性被省略（数组内落 `null`），symbol 键被忽略；`TypedArray` 与 `Buffer` 维持平台 `JSON.stringify` 行为；二进制浮点保持最短往返表示。
+> - **JS 数值限制**：`Number` 是双精度浮点，超过 2^53−1 的整数与固定小数位在进入 SDK 前已失真。需要精确数值时以 string 字段传入，或自行序列化后以字符串传 body（字符串按原文直发，不经 JSON 编码）。
 
 ## ISV 子商户身份（可选，D-13）
 
@@ -121,9 +131,35 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 - **错误类目 `system` → `configuration` 及文案变更**：path 校验类错误（空 path、非 `/` 前缀、`//` 前缀、绝对 URL、含控制字符 CR/LF/NUL/DEL 等 <0x20/0x7F——错误信息只回显码点、不回显原值）由 system 调整为 configuration，文案同步变更。按 `category === 'system'` 做可重试判定的调用方需更新分支。
 - **新增恒定请求头 `x-wop-request-id`**（恒存在、恒不入签，wop-specs 附录 I）：使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加该头，否则预检（OPTIONS）失败、请求无法发出。
 
-## 预留字段
+## 网关 Failover（§7.3）
 
-- **`httpClient.maxRetryCount` / `backupServerRoots` 为预留字段，当前版本不生效**（P2）：传输层仅消费 `readTimeout` 超时（且为 fetch 总时长近似，见 transport 实现注释）；配置重试上限或备用网关根不会产生任何重试或切换行为。
+配置 `backupServerRoots`（有序备用网关根）后，请求在**连接阶段失败**时按候选集切换：
+候选集 = 主网关 + 备用网关（去重保序，host 小写、去默认端口、去尾斜杠后归一），
+实际尝试次数 ≤ `1 + min(httpClient.maxRetryCount, 候选数 - 1)`。
+签名覆盖 canonical URI（不含 host），同一份已签名请求可原样投递任一候选网关。
+
+- **可重试（仅连接阶段失败）**：DNS 解析失败、连接被拒、主机/网络不可达（沿 cause 链取 `ECONNREFUSED` 等错误码判定）。
+- **不重试**：读超时（body 已发出，防非幂等 POST 重复提交）、任何 HTTP 状态码、协议类错误；`TimeoutError` / `AbortError` 一律不重试（fetch 无法区分连接超时与读超时）。**浏览器环境无错误码 → 一律不重试**。
+- **未配置备用网关**：单候选直接投递主网关，底层异常原样上抛（不发生 Failover）。
+- **重试耗尽**：抛 `system` 类 `WopError`（cause = 最后一次异常），文案区分两种情形（K22）：
+  - 全部候选已尝试：`全部网关地址不可用（已尝试 N 个）`
+  - 因重试上限停止：`网关地址不可用（已尝试 N 个，已达重试上限 M）`
+
+构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL，违规构造期即拒（`configuration` 类）。
+
+### 请求级 serverRoot 覆盖（§6/K3）
+
+`execute` / `send` 的 `options` 传 `serverRoot` 可把本次请求投递到指定网关（灰度、调试等场景），不影响全局配置：
+
+```ts
+const resp = await client.execute('POST', '/v1/order/create', body, {
+  serverRoot: 'https://gray.example.com/gateway',
+});
+```
+
+- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment），非法值调用期即抛 `configuration` 类错误。
+- 候选集整组替换为该地址：本笔不切备用网关、不重试，失败异常原样上抛（不产生 K22 文案）。
+- 空/空白回退全局配置；不传时行为与不覆盖完全一致。
 
 ## 向量自测（conformance）
 

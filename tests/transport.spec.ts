@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FetchTransport, MAX_RESPONSE_BYTES } from '../src/transport/fetch';
+import { FetchTransport, MAX_RESPONSE_BYTES, SentPhaseError } from '../src/transport/fetch';
 import type { Transport } from '../src/transport/types';
 import { AxiosTransport } from '../src/transport/axios';
 import { WopClient } from '../src/client';
@@ -122,12 +122,15 @@ describe('FetchTransport 响应超时（防无限挂起）', () => {
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address() as AddressInfo;
+    // serverRoot 须过 §3.4 HTTPS 校验：本地明文服务用 https 候选 + fetch 改写 scheme 命中
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      originalFetch(String(input).replace(/^https:/, 'http:'), init)) as typeof fetch;
     const client = new WopClient({
       appKey: 'ak',
       suite: 'WOP-RSA3072-SHA256',
       merchantPrivateKey: vectors.keys.rsa3072!.privatePkcs8B64,
       platformPublicKey: vectors.keys.rsa3072!.publicSpkiB64,
-      gatewayBaseUrl: `http://127.0.0.1:${port}`,
+      gatewayBaseUrl: `https://127.0.0.1:${port}`,
       httpClient: { connectTimeout: 1_000, readTimeout: 50, maxRetryCount: 0 },
     });
     const t0 = Date.now();
@@ -372,5 +375,59 @@ describe('WopClient.send（Transport 编排）', () => {
     expect(result.status).toBe(503);
     expect(result.ok).toBe(false);
     expect(result.body).toBe('service unavailable');
+  });
+});
+
+describe('读响应体失败 → SentPhaseError（K4：请求已发出，不得重试）', () => {
+  it('体流中断 → SentPhaseError 且 phase=sent、cause 保留原始异常', async () => {
+    const boom = new Error('stream boom');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(new ReadableStream({ start(c) { c.error(boom); } }), { status: 200, headers: {} }),
+    ) as unknown as typeof fetch;
+
+    let caught: unknown;
+    try {
+      await new FetchTransport().send({ method: 'GET', url: 'https://gw.example.com/x', headers: {}, body: '' });
+    } catch (e) {
+      caught = e;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(caught).toBeInstanceOf(SentPhaseError);
+    expect((caught as SentPhaseError).phase).toBe('sent');
+    expect((caught as Error & { cause?: unknown }).cause).toBe(boom);
+  });
+});
+
+describe('AxiosTransport 重定向关闭（§7.4.1，真实 axios）', () => {
+  it('maxRedirects:0 下 3xx 不跟随：Location 目标零命中，302 结构化返回', async () => {
+    const hits: string[] = [];
+    const redirectServer = http.createServer((_q, r) => {
+      r.writeHead(302, { location: `http://127.0.0.1:${(finalServer.address() as AddressInfo).port}/final` });
+      r.end();
+    });
+    const finalServer = http.createServer((_q, r) => {
+      hits.push('final');
+      r.writeHead(200, { 'content-type': 'text/plain' });
+      r.end('final-body');
+    });
+    await new Promise<void>((r) => redirectServer.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => finalServer.listen(0, '127.0.0.1', r));
+    try {
+      const resp = await new AxiosTransport().send({
+        method: 'GET',
+        url: `http://127.0.0.1:${(redirectServer.address() as AddressInfo).port}/redir`,
+        headers: {},
+        body: '',
+      });
+      // follow-redirects 在 maxRedirects:0 时不跟随（axios 1.0.0 与 1.22.0 实测一致）：
+      // 3xx 带 response 返回给适配器 → 结构化上交，由 client 按 §7.5 非簇 2xx 拦截
+      expect(resp.status).toBe(302);
+      expect(hits).toHaveLength(0);
+    } finally {
+      redirectServer.close();
+      finalServer.close();
+    }
   });
 });

@@ -47,6 +47,10 @@ export function validateAndNormalize(raw: WopSdkConfig): WopSdkConfig {
   if (http.connectTimeout <= 0 || http.readTimeout <= 0 || http.maxRetryCount < 0) {
     throw new WopError('配置字段 httpClient 类型非法: 超时须为正整数，maxRetryCount 须非负', 'configuration');
   }
+  if (!Number.isInteger(http.maxRetryCount)) {
+    // 小数上限经 1 + min(maxRetry, 候选数-1) 会让整数计数器多试一台网关
+    throw new WopError('配置字段 httpClient 类型非法: maxRetryCount 须为整数', 'configuration');
+  }
   return {
     appKey: raw.appKey.trim(),
     suite: raw.suite.trim(),

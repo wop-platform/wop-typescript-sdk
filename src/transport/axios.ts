@@ -25,6 +25,7 @@ export class AxiosTransport implements Transport {
         data: request.body,
         responseType: 'text',
         maxContentLength: MAX_RESPONSE_BYTES, // http 适配器流式计数，越限即断流
+        maxRedirects: 0, // §7.4.1：不跟随重定向，避免改写已签名语义
       });
       return { status: resp.status, headers: flattenHeaders(resp.headers), body: asText(resp.data) };
     } catch (e) {
@@ -37,7 +38,8 @@ export class AxiosTransport implements Transport {
         const r = err.response;
         return { status: r.status, headers: flattenHeaders(r.headers), body: asText(r.data) };
       }
-      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system');
+      // 原始异常作为 cause 保留：Failover 判定器需要沿链取 ECONNREFUSED 等错误码
+      throw new WopError(`请求发送失败：${(e as Error).message ?? e}`, 'system', e);
     }
   }
 }

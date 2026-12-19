@@ -1,7 +1,7 @@
 import { loadDefault } from './config/loader';
 import type { HttpClientSettings, WopSdkConfig } from './config/types';
-import { maskConfigForLog, DEFAULT_READ_TIMEOUT } from './config/types';
-import { joinUrl, validateApiPath } from './config/url';
+import { maskConfigForLog, DEFAULT_MAX_RETRY_COUNT, DEFAULT_READ_TIMEOUT } from './config/types';
+import { joinUrl, validateApiPath, validateGatewayUrl } from './config/url';
 import { WopError, SIGNATURE_FAILED, DECRYPT_FAILED } from './error';
 import { WopGatewayResponseError } from './gatewayResponseError';
 import { parseSecurityReq } from './suite';
@@ -9,6 +9,7 @@ import type { AlgorithmSuite } from './suite';
 import { canonicalRequest } from './canonical';
 import { computeDigestHeader, verifyDigestHeader } from './digest';
 import { keyMaterialToDer } from './keys';
+import { encodeJsonBody } from './jsonBody';
 import {
   rsaSign,
   rsaVerify,
@@ -22,7 +23,7 @@ import {
 import { buildDekPayload, parseDekPayload } from './envelope';
 import { toHex, toBase64Url, fromBase64Url, utf8Encode, utf8Decode } from './encode';
 import type { Bytes } from './encode';
-import type { Transport } from './transport/types';
+import type { Transport, TransportResponse } from './transport/types';
 import { FetchTransport } from './transport/fetch';
 
 /** 客户端配置：商户身份、算法套件、密钥材料与网关地址 */
@@ -84,6 +85,12 @@ export interface RequestOptions {
    * 防头注入/签名歧义）；trim 后不得含内部空格；trim 后长度 ≤ 128；违规抛 configuration。
    */
   subMchId?: string;
+  /**
+   * 本次请求网关根地址覆盖（§6/K3）：已设置且非空 → 候选集整组替换为该地址，经构造期
+   * 同口径校验/归一化（HTTPS 绝对 URL、去尾斜杠、拒 query/fragment），非法值调用期抛
+   * configuration；本笔备用网关与重试全关，失败异常原样上抛。空/空白回退全局配置（§6.2）。
+   */
+  serverRoot?: string;
 }
 
 /** buildRequest 产物:可直接交任意 HTTP 栈发送的(method, path, headers, wireBody) */
@@ -221,6 +228,26 @@ function resolveSubMchId(raw: string | undefined): string | null {
   return trimmed;
 }
 
+function normalizeBody(body: string | object | null | undefined): string | undefined {
+  if (body === undefined || body === null || body === '') return undefined;
+  if (typeof body === 'string') return body;
+  let encoded: string | undefined;
+  try {
+    encoded = encodeJsonBody(body);
+  } catch (e) {
+    // 取文案的每一步（instanceof、message、String()）都可能再抛：再抛就用固定文案，仍归为配置类错误并带上原异常
+    let detail: string;
+    try {
+      detail = String(e instanceof Error ? e.message : e);
+    } catch {
+      detail = '<不可读的异常>';
+    }
+    throw new WopError(`请求体 JSON 序列化失败：${detail}`, 'configuration', e);
+  }
+  if (encoded === undefined) throw new WopError('请求体不可序列化为 JSON（顶层 toJSON 返回 undefined）', 'configuration');
+  return encoded;
+}
+
 /** 签名 base64url 定长（字符）→ 解码字节定长（§3.3①：2048→256B，3072→384B，4096→512B） */
 const SIGNATURE_RAW_LENGTH: Record<AlgorithmSuite['signatureB64uLength'], number> = {
   342: 256,
@@ -286,6 +313,18 @@ export class WopClient {
     if (!config.platformPublicKey || !config.platformPublicKey.trim()) {
       throw new WopError('platformPublicKey 不能为空（X.509 SPKI，PEM 或 Base64 单行）', 'parse');
     }
+    // K11：程序化路径与 JSON 路径同口径 —— maxRetryCount 拒负数/小数/NaN（否则 Math.trunc 静默改写上限），
+    // backupServerRoots 过 §3.4 validateGatewayUrl（否则 http:// 候选可明文投递）
+    const configuredMaxRetryCount = config.httpClient?.maxRetryCount;
+    if (
+      configuredMaxRetryCount !== undefined &&
+      (!Number.isInteger(configuredMaxRetryCount) || configuredMaxRetryCount < 0)
+    ) {
+      throw new WopError(`httpClient.maxRetryCount 须为非负整数: ${configuredMaxRetryCount}`, 'configuration');
+    }
+    for (const [i, root] of (config.backupServerRoots ?? []).entries()) {
+      validateGatewayUrl(root, `backupServerRoots[${i}]`);
+    }
     const {
       serverRoot: cfgRoot,
       gatewayBaseUrl,
@@ -338,12 +377,13 @@ export class WopClient {
   async buildRequest(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<RequestDraft> {
     const level = options.level ?? 'L0';
     const expired = options.expiredSeconds ?? this.config.expiredSeconds!;
-    const hasBody = body !== undefined && body !== '';
+    const normalizedBody = normalizeBody(body);
+    const hasBody = normalizedBody !== undefined;
 
     validateApiPath(path);
     // 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
@@ -352,7 +392,7 @@ export class WopClient {
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
     const apiTestTarget = resolveApiTestTarget(options.apiTestTarget);
     if (level === 'L2' && !hasBody) {
-      throw new WopError('L2 加密需要非空 body', 'parse');
+      throw new WopError('L2 加密需要非空 body', 'configuration');
     }
 
     // 1. 线上请求体与 L2 信封（§3.3②③/§6）：摘要对象 = wire 原始字节
@@ -373,7 +413,7 @@ export class WopClient {
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
       const iv = options.iv ?? (await randomBytes(12));
-      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(body!));
+      const cipherTag = await aesGcmEncrypt(dek, iv, utf8Encode(normalizedBody!));
       wireBody = JSON.stringify({ encrypted: toBase64Url(cipherTag) });
       const wrapped = await oaepWrap(
         this.platformPub,
@@ -381,7 +421,7 @@ export class WopClient {
       );
       headers['x-wop-encrypt'] = `L2;dek=${toBase64Url(wrapped)}`;
     } else {
-      wireBody = body ?? '';
+      wireBody = normalizedBody ?? '';
     }
     if (hasBody || level === 'L2') {
       headers['x-wop-content-digest'] = await computeDigestHeader(utf8Encode(wireBody));
@@ -438,21 +478,15 @@ export class WopClient {
   async execute(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<VerifyResult> {
-    const serverRoot = this.resolvedServerRoot();
-    if (!serverRoot) {
-      throw new WopError('serverRoot 未配置，无法 execute', 'configuration');
-    }
+    // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
+    const candidates = this.resolveCandidates(options, 'serverRoot 未配置，无法 execute');
     const transport = this.ensureTransport();
+    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await transport.send({
-      method: draft.method,
-      url: joinUrl(serverRoot, path),
-      headers: draft.headers,
-      body: draft.wireBody,
-    });
+    const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.status < 200 || resp.status >= 300) {
       throw new WopGatewayResponseError(resp.status, resp.body);
     }
@@ -466,26 +500,111 @@ export class WopClient {
   async send(
     method: string,
     path: string,
-    body?: string,
+    body?: string | object,
     options: RequestOptions = {},
   ): Promise<SendResult> {
-    const serverRoot = this.resolvedServerRoot();
-    if (!serverRoot) {
-      throw new WopError('serverRoot 未配置，无法发送（或直接消费 buildRequest 的 RequestDraft）', 'configuration');
-    }
+    // 候选集与重试上限在首个 await 之前快照：buildRequest 期间改配置不得影响在途请求
+    const candidates = this.resolveCandidates(
+      options,
+      'serverRoot 未配置，无法发送（或直接消费 buildRequest 的 RequestDraft）',
+    );
     const transport = this.ensureTransport();
+    const maxRetryCount = this.config.httpClient?.maxRetryCount ?? DEFAULT_MAX_RETRY_COUNT;
     const draft = await this.buildRequest(method, path, body, options);
-    const resp = await transport.send({
-      method: draft.method,
-      url: joinUrl(serverRoot, path),
-      headers: draft.headers,
-      body: draft.wireBody,
-    });
+    const resp = await this.sendAcrossCandidates(candidates, maxRetryCount, draft, transport);
     if (resp.headers['x-wop-sign'] !== undefined) {
       const verified = await this.verifyResponse(resp.headers, resp.body, draft.path);
       return { ...verified, status: resp.status, headers: resp.headers, body: resp.body };
     }
     return { ok: resp.status >= 200 && resp.status < 300, status: resp.status, headers: resp.headers, body: resp.body };
+  }
+
+  /** Failover 候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。 */
+  private failoverCandidates(primary: string): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const root of [primary, ...(this.config.backupServerRoots ?? [])]) {
+      if (!root) continue;
+      // §3.4 validateGatewayUrl 同口径归一并复验：host 小写、去默认端口、去尾斜杠，
+      // 非法/明文 http:// 候选直接抛 configuration（堵程序化构造后改写配置绕过构造期校验）。
+      const key = validateGatewayUrl(root, 'serverRoot');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
+    return out;
+  }
+
+  /**
+   * 请求候选集（§6.2/§7.3）：serverRoot 已设置且非空时整组替换为单个覆盖地址
+   * （K3，构造期同口径校验/归一化，本笔不切备用不重试）；否则主网关 + 备用有序候选。
+   */
+  private resolveCandidates(options: RequestOptions, missingMessage: string): string[] {
+    if (options.serverRoot?.trim()) {
+      return [validateGatewayUrl(options.serverRoot, 'serverRoot')];
+    }
+    const primary = this.resolvedServerRoot();
+    if (!primary) {
+      throw new WopError(missingMessage, 'configuration');
+    }
+    return this.failoverCandidates(primary);
+  }
+
+  /**
+   * 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
+   * <p>
+   * 签名覆盖 path 而非 host，同一份 draft 可投递任意候选；读超时、HTTP 状态码、协议类错误一律不重试。
+   * 单候选显式下发主候选地址：此路径不发生 Failover，底层异常原样上抛，不产生 K22 文案。
+   * 候选集与重试上限由调用方在首个 await 前快照，迭代期间读不到被并发修改的配置。
+   */
+  private async sendAcrossCandidates(
+    candidates: string[],
+    maxRetryCount: number,
+    draft: RequestDraft,
+    transport: Transport,
+  ): Promise<TransportResponse> {
+    if (candidates.length <= 1) {
+      return transport.send({
+        method: draft.method,
+        // candidates 由覆盖或全局配置派生，恒 ≥ 1 项
+        url: joinUrl(candidates[0]!, draft.path),
+        headers: draft.headers,
+        body: draft.wireBody,
+      });
+    }
+    const maxAttempts = 1 + Math.min(maxRetryCount, Math.max(0, candidates.length - 1));
+    let last: unknown;
+    let attempted = 0;
+    for (const root of candidates) {
+      if (attempted >= maxAttempts) break;
+      attempted++;
+      try {
+        return await transport.send({
+          method: draft.method,
+          url: joinUrl(root, draft.path),
+          headers: draft.headers,
+          body: draft.wireBody,
+        });
+      } catch (e) {
+        if (!isPreSendFailure(e)) throw e;
+        last = e;
+      }
+    }
+    throw this.exhaustedError(last, attempted, candidates.length, maxRetryCount);
+  }
+
+  /** K22：耗尽消息区分「全部候选已尝试」与「达重试上限」。 */
+  private exhaustedError(
+    cause: unknown,
+    attempted: number,
+    candidateCount: number,
+    maxRetryCount: number,
+  ): WopError {
+    const message =
+      attempted < candidateCount
+        ? `网关地址不可用（已尝试 ${attempted} 个，已达重试上限 ${maxRetryCount}）`
+        : `全部网关地址不可用（已尝试 ${attempted} 个）`;
+    return new WopError(message, 'system', cause);
   }
 
   private resolvedServerRoot(): string | undefined {
@@ -664,6 +783,44 @@ export class WopClient {
     }
     return this.transport;
   }
+}
+
+/**
+ * pre-send 失败判定（§7.3/K4）：仅连接阶段失败可切换备用网关。
+ * <p>
+ * 沿 cause 链查 Node/undici 错误码——连接被拒 / DNS 解析失败 / 主机或网络不可达。
+ * 超时（`TimeoutError`、`AbortError`）**一律不重试**：fetch 无法区分连接超时与读超时，
+ * 而读超时意味着 body 已发出，重试会造成非幂等 POST 重复提交。浏览器环境无错误码，
+ * 按不可重试处理（fail-safe）。
+ */
+function isPreSendFailure(e: unknown): boolean {
+  const retryableCodes = new Set([
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+  ]);
+  let current: unknown = e;
+  for (let depth = 0; current != null && depth < 8; depth++) {
+    const candidate = current as {
+      code?: unknown;
+      name?: unknown;
+      cause?: unknown;
+      phase?: unknown;
+    };
+    // 适配器显式声明「请求已发出」（如读响应体失败）→ 不重试；不认 connect 打标：
+    // TS 无法判别连接阶段，阶段打标不得绕开超时禁重试（K4）。
+    if (candidate.phase === 'sent') return false;
+    if (candidate.name === 'TimeoutError' || candidate.name === 'AbortError') {
+      return false;
+    }
+    if (typeof candidate.code === 'string' && retryableCodes.has(candidate.code)) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
 }
 
 /** header 名统一 trim + 小写化、值 trim(响应/回调头规范化,canonical 重建前置) */

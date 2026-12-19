@@ -152,6 +152,8 @@ async function consumeClient(): Promise<void> {
   const draftL0: RequestDraft = await client.buildRequest('POST', '/v1/order/create', '{"a":1}');
   const draftL2: RequestDraft = await client.buildRequest('POST', '/v1/order/create', '{"a":1}', OPTIONS);
   const draftGet: RequestDraft = await client.buildRequest('GET', '/v1/order/query?status=PAID');
+  const draftDto: RequestDraft = await client.buildRequest('POST', '/v1/order/create', { orderId: 'A1', items: [1, 2] });
+  const executed: VerifyResult = await client.execute('POST', '/v1/order/create', [1, 2]);
 
   const verified: VerifyResult = await client.verifyResponse(RESP_HEADERS, '{}', '/v1/order/create');
   const okFlag: boolean = verified.ok;
@@ -163,7 +165,7 @@ async function consumeClient(): Promise<void> {
   client.setTransport(axiosTransport);
   const sent: SendResult = await client.send('POST', '/v1/order/create', '{"a":1}');
   const status: number = sent.status;
-  void [draftL0, draftL2, draftGet, verified, okFlag, plaintext, reason, callback, sent, status];
+  void [draftL0, draftL2, draftGet, draftDto, executed, verified, okFlag, plaintext, reason, callback, sent, status];
 }
 
 /** 顶层引用：满足 noUnusedLocals；本文件只编译不运行（noEmit），无运行时副作用 */
