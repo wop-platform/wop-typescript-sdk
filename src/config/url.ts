@@ -19,7 +19,7 @@ export function validateGatewayUrl(value: string | null | undefined, fieldName: 
     throw new WopError(`${fieldName} 不得含 query 或 fragment: ${trimmed}`, 'configuration');
   }
   // WHATWG URL 会吞掉空 user-info（https://@host）与仅密码分隔符（https://:@host），需回看原串 authority
-  const rawUserInfo = /^https:\/\/([^/?#]*)@/.exec(trimmed)?.[1] ?? '';
+  const rawUserInfo = /^https:\/\/([^/?#]*)@/i.exec(trimmed)?.[1] ?? '';
   if (url.username !== '' || url.password !== '' || rawUserInfo !== '') {
     throw new WopError(`${fieldName} 不得含 user-info: ${trimmed}`, 'configuration');
   }

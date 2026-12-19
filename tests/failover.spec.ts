@@ -465,6 +465,23 @@ describe('请求级 serverRoot 覆盖（§6/K3）', () => {
     expect(transport.urls).toEqual([`${OVERRIDE}/v1/order`]);
   });
 
+  it('覆盖大小写混合 scheme 下 user-info 拒绝零投递，大写空 user-info 放行归一', async () => {
+    const transport = scriptedTransport(['ok']);
+    const client = clientWith(transport, 3);
+
+    for (const raw of ['HTTPS://:@override.example.com/gateway', 'Https://:@override.example.com/gateway']) {
+      await expect(
+        client.execute('POST', '/v1/order', '{"a":1}', { serverRoot: raw }),
+      ).rejects.toThrow(`serverRoot 不得含 user-info: ${raw}`);
+    }
+    expect(transport.urls).toEqual([]);
+
+    await client.execute('POST', '/v1/order', '{"a":1}', {
+      serverRoot: 'HTTPS://@override.example.com/gateway',
+    });
+    expect(transport.urls).toEqual([`${OVERRIDE}/v1/order`]);
+  });
+
   it('自定义 transport 收到完整覆盖地址（config 未配 serverRoot 也可用）', async () => {
     const seen: string[] = [];
     const transport: Transport = {

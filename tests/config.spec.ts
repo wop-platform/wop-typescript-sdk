@@ -112,6 +112,17 @@ describe('配置 JSON 解析与校验', () => {
     ).toThrowError('backupServerRoots[1] 不得含 user-info: https://u@b.example.com/gateway');
   });
 
+  it('serverRoot 大小写混合 scheme 下 user-info 拒绝，大写空 user-info 放行', () => {
+    for (const raw of ['HTTPS://:@gw.example.com/gateway', 'Https://:@gw.example.com/gateway']) {
+      expect(() => parseConfigJson(validConfigJson({ serverRoot: raw }))).toThrowError(
+        `serverRoot 不得含 user-info: ${raw}`,
+      );
+    }
+    expect(
+      parseConfigJson(validConfigJson({ serverRoot: 'HTTPS://@gw.example.com/gateway' })).serverRoot,
+    ).toBe('https://gw.example.com/gateway');
+  });
+
   it('expiredSeconds 非正整数拒绝', () => {
     expect(() => parseConfigJson(validConfigJson({ expiredSeconds: 0 }))).toThrowError(
       /配置字段 expiredSeconds 类型非法/,
