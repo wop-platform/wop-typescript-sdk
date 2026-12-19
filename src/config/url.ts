@@ -3,20 +3,39 @@ import { WopError } from '../error';
 /** K20：HTTPS 绝对 URL，拒绝 query/fragment */
 export function validateGatewayUrl(value: string | null | undefined, fieldName: string): string {
   if (value == null || value.trim() === '') {
-    throw new WopError(`${fieldName} 不是合法 URL: ${value ?? ''}`, 'configuration');
+    throw new WopError(`${fieldName} 不是合法 URL`, 'configuration');
   }
   const trimmed = value.trim();
+  // 含 @ 的地址可能带凭据，解析不出 host 时不回显；不含 @ 的照旧回显原地址
+  const hasAt = trimmed.includes('@');
   let url: URL;
   try {
     url = new URL(trimmed);
   } catch {
-    throw new WopError(`${fieldName} 不是合法 URL: ${trimmed}`, 'configuration');
+    throw new WopError(`${fieldName} 不是合法 URL${hasAt ? '' : `: ${trimmed}`}`, 'configuration');
   }
+  if (!url.hostname && hasAt) {
+    throw new WopError(`${fieldName} 不是合法 URL`, 'configuration');
+  }
+  // WHATWG URL 会吞掉空 user-info（https://@host）与仅密码分隔符（https://:@host），需回看原串 authority；
+  // 它解析前先去首部控制符、删制表/换行，scheme 后的斜杠与反斜杠个数不限，回看时同样处理
+  const rawUserInfo = /^[a-z][a-z0-9+.-]*:[/\\]*([^/?#]*)@/i
+    .exec(trimmed.replace(/^[\u0000-\u0020]+|[\t\n\r]/g, ''))?.[1] ?? '';
+  const hasUserInfo = url.username !== '' || url.password !== '' || rawUserInfo !== '';
+  const echo = (): string => {
+    if (!hasUserInfo) return trimmed;
+    url.username = '';
+    url.password = '';
+    return url.href;
+  };
   if (url.protocol !== 'https:') {
-    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${trimmed}`, 'configuration');
+    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${echo()}`, 'configuration');
   }
   if (url.search !== '' || url.hash !== '') {
-    throw new WopError(`${fieldName} 不得含 query 或 fragment: ${trimmed}`, 'configuration');
+    throw new WopError(`${fieldName} 不得含 query 或 fragment: ${echo()}`, 'configuration');
+  }
+  if (hasUserInfo) {
+    throw new WopError(`${fieldName} 不得含 user-info: ${url.hostname}`, 'configuration');
   }
   let normalized = `https://${url.hostname.toLowerCase()}`;
   if (url.port) {

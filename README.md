@@ -124,6 +124,8 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 - **path 含 `?` 从「拆分入 canonical」改为构造期拒绝**：`buildRequest` / `send` / `execute` 对含 `?` 或 `#` 的 path 直接抛错（configuration 类）。网关 canonical 本就不支持 query 参数，fail-fast 早于签名与发送；带筛选条件的接口请改用 body 表达。
 - **错误类目 `system` → `configuration` 及文案变更**：path 校验类错误（空 path、非 `/` 前缀、`//` 前缀、绝对 URL、含控制字符 CR/LF/NUL/DEL 等 <0x20/0x7F——错误信息只回显码点、不回显原值）由 system 调整为 configuration，文案同步变更。按 `category === 'system'` 做可重试判定的调用方需更新分支。
 - **新增恒定请求头 `x-wop-request-id`**（恒存在、恒不入签，wop-specs 附录 I）：使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加该头，否则预检（OPTIONS）失败、请求无法发出。
+- **含非空 user-info 的网关地址改为拒绝**：`serverRoot`、`backupServerRoots` 与请求级 `serverRoot` 覆盖此前被接受（凭据被静默剥离），现在一律抛 `configuration` 类错误（空 user-info 如 `https://@host` 仍放行，仅密码分隔符 `https://:@host` 拒绝）。抛错时机不同：JSON 配置加载、`buildConfig` / `validateAndNormalize` 与 `backupServerRoots`（含 `WopClient.fromConfig` 构造期）即抛；程序化传入的 `serverRoot` 构造时不校验，首次 `execute` / `send` 才抛；请求级覆盖在调用期抛。
+- **网关地址拒绝文案不再回显凭据**：含 user-info 的拒绝只报 host（`<字段> 不得含 user-info: <host>`，不含凭据、端口与 path）；非 HTTPS、含 query / fragment 的拒绝回显剥离凭据后的地址（解析器归一后的形式，如 `https://gw.example.com/?x=1`）；地址无法解析或解析不出 host 时，原串含 `@` 只报 `<字段> 不是合法 URL`，不含 `@` 的照旧回显原地址。
 
 ## 网关 Failover（§7.3）
 
@@ -139,7 +141,7 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
   - 全部候选已尝试：`全部网关地址不可用（已尝试 N 个）`
   - 因重试上限停止：`网关地址不可用（已尝试 N 个，已达重试上限 M）`
 
-构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL，违规构造期即拒（`configuration` 类）。
+构造路径与 JSON 配置同口径校验（K11）：`maxRetryCount` 须为非负整数，`backupServerRoots` 逐项须为 HTTPS 绝对 URL（`serverRoot` 与 `backupServerRoots` 均拒绝含 user-info 的地址，空 user-info 如 `https://@host` 放行），违规构造期即拒（`configuration` 类；程序化传入的 `serverRoot` 例外，在首次请求时校验）。
 
 ### 请求级 serverRoot 覆盖（§6/K3）
 
@@ -151,7 +153,7 @@ const resp = await client.execute('POST', '/v1/order/create', body, {
 });
 ```
 
-- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment），非法值调用期即抛 `configuration` 类错误。
+- 覆盖地址经与构造期相同的校验/归一化（HTTPS 绝对 URL、host 小写、去默认端口与尾斜杠、拒 query/fragment、拒含 user-info），非法值调用期即抛 `configuration` 类错误。
 - 候选集整组替换为该地址：本笔不切备用网关、不重试，失败异常原样上抛（不产生 K22 文案）。
 - 空/空白回退全局配置；不传时行为与不覆盖完全一致。
 
