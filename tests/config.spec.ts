@@ -58,9 +58,10 @@ const CREDENTIAL_MALFORMED: ReadonlyArray<readonly [raw: string, message: string
   ['https:/user:pw@host', 'serverRoot 不是合法 URL'],
   ['https:///user:pw@host', 'serverRoot 不得含 user-info: host'],
   ['https:/:pw@gateway', 'serverRoot 不是合法 URL'],
-  // 其余类别回显剥离凭据后的地址（scheme / query 判定先于 // 判定）
-  ['https:/user:pw@host?x=1', 'serverRoot 不得含 query 或 fragment: https://host/?x=1'],
-  ['http:/user:pw@host', 'serverRoot 须为 HTTPS 绝对 URL: http://host/'],
+  // 原串含 @ 且 scheme 后没有 //：非 HTTPS / query 也只报类别，不回显地址
+  ['https:/user:pw@host?x=1', 'serverRoot 不得含 query 或 fragment'],
+  ['http:/user:pw@host', 'serverRoot 须为 HTTPS 绝对 URL'],
+  // 有 // 且 host 非空：回显剥离凭据后的地址
   ['foo://u:p@gw.example.com', 'serverRoot 须为 HTTPS 绝对 URL: foo://gw.example.com'],
   // host 为空且原串含 @：只报类别
   ['foo:///user:pw@host', 'serverRoot 不是合法 URL'],

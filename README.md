@@ -126,6 +126,9 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 - **新增恒定请求头 `x-wop-request-id`**（恒存在、恒不入签，wop-specs 附录 I）：使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加该头，否则预检（OPTIONS）失败、请求无法发出。
 - **含非空 user-info 的网关地址改为拒绝**：`serverRoot`、`backupServerRoots` 与请求级 `serverRoot` 覆盖此前被接受（凭据被静默剥离），现在一律抛 `configuration` 类错误（空 user-info 如 `https://@host` 仍放行，仅密码分隔符 `https://:@host` 拒绝）。抛错时机不同：JSON 配置加载、`buildConfig` / `validateAndNormalize` 与 `backupServerRoots`（含 `WopClient.fromConfig` 构造期）即抛；程序化传入的 `serverRoot` 构造时不校验，首次 `execute` / `send` 才抛；请求级覆盖在调用期抛。
 - **网关地址拒绝文案不再回显凭据**：含 user-info 的拒绝只报 host（`<字段> 不得含 user-info: <host>`，不含凭据、端口与 path）；非 HTTPS、含 query / fragment 的拒绝回显剥离凭据后的地址（解析器归一后的形式，如 `https://gw.example.com/?x=1`）；地址无法解析或解析不出 host 时，原串含 `@` 只报 `<字段> 不是合法 URL`，不含 `@` 的照旧回显原地址。
+- **网关地址 `//` 后主机为空一律拒绝**：如 `https:///gateway`、`https://////gateway` 此前被 WHATWG 归一后放行，现在一律抛 `configuration` 类错误（`<字段> 不是合法 URL`；含 `@` 不回显原串，不含 `@` 回显 trimmed 原串）。
+- **网关地址 authority 含反斜杠一律拒绝**：authority 按原文扫描（`scheme://` 后到首个 `/`、`?`、`#` 或结尾，`\` 不算分隔符），含 `\` 如 `https://host\evil.example.com/gateway`、`https://host\gateway\..\..\evil` 一律拒绝（WHATWG 会把 `\` 当 `/` 归一成另一路径；报错与回显规则同上）。
+- **含 `@` 且 scheme 后没有 `//` 的地址不再回显**：非 HTTPS、含 query / fragment 的拒绝只报类别（`<字段> 须为 HTTPS 绝对 URL` / `<字段> 不得含 query 或 fragment`，去掉 `: <地址>` 后缀），不再回显解析器归一后的地址。
 
 ## 网关 Failover（§7.3）
 
