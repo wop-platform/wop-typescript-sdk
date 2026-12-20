@@ -399,6 +399,64 @@ describe('残余分支闭合', () => {
   });
 });
 
+describe('url：scheme 后没有 // 的地址拒绝', () => {
+  // WHATWG 把单个 / 与 \ 当 //，new URL 不抛错；须回看原串
+  it.each([
+    ['https:/gw.example.com/gateway', 'serverRoot 不是合法 URL: https:/gw.example.com/gateway'],
+    ['https:/gw.example.com', 'serverRoot 不是合法 URL: https:/gw.example.com'],
+    ['https:gw.example.com', 'serverRoot 不是合法 URL: https:gw.example.com'],
+    // scheme / query 判定先于 // 判定（Java 基准）
+    ['https:/gw.example.com/gateway?x=1', 'serverRoot 不得含 query 或 fragment: https:/gw.example.com/gateway?x=1'],
+    ['https:example.com/gateway', 'serverRoot 不是合法 URL: https:example.com/gateway'],
+    ['https:\\gw.example.com\\gateway', 'serverRoot 不是合法 URL: https:\\gw.example.com\\gateway'],
+    ['https:/\\evil.example.com/gateway', 'serverRoot 不是合法 URL: https:/\\evil.example.com/gateway'],
+    ['HTTPS:/gw.example.com/gateway', 'serverRoot 不是合法 URL: HTTPS:/gw.example.com/gateway'],
+    ['  https:/gw.example.com/gateway  ', 'serverRoot 不是合法 URL: https:/gw.example.com/gateway'],
+    // 原串含 @：不回显地址，只报类别
+    ['https:/user:pw@host', 'serverRoot 不是合法 URL'],
+    ['http:/u:p@host?x=1', 'serverRoot 须为 HTTPS 绝对 URL: http://host/?x=1'],
+    ['https:u:p@host', 'serverRoot 不是合法 URL'],
+  ])('validateGatewayUrl 拒 %p', (v, msg) => {
+    let caught: unknown;
+    try {
+      validateGatewayUrl(v, 'serverRoot');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(WopError);
+    expect((caught as WopError).category).toBe('configuration');
+    expect((caught as WopError).message).toBe(msg);
+  });
+
+  it('五个入口同口径拒绝', async () => {
+    const bad = 'https:/gw.example.com/gateway';
+    const raw = { ...JSON.parse(validConfigJson()), serverRoot: bad };
+    expect(() => parseConfigJson(JSON.stringify(raw))).toThrowError(
+      'serverRoot 不是合法 URL: https:/gw.example.com/gateway',
+    );
+    expect(() => buildConfig(raw)).toThrowError('serverRoot 不是合法 URL: https:/gw.example.com/gateway');
+    expect(() => validateAndNormalize(raw)).toThrowError('serverRoot 不是合法 URL: https:/gw.example.com/gateway');
+    const cfg = buildConfig(JSON.parse(validConfigJson()));
+    expect(() => WopClient.fromConfig({ ...cfg, backupServerRoots: [bad] })).toThrowError(
+      'backupServerRoots[0] 不是合法 URL: https:/gw.example.com/gateway',
+    );
+    const send = vi.fn();
+    const client = WopClient.fromConfig({ ...cfg, transport: { send } as never });
+    await expect(
+      client.execute('GET', '/v1/order', undefined, { serverRoot: bad }),
+    ).rejects.toThrow('serverRoot 不是合法 URL: https:/gw.example.com/gateway');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('零回归：有 // 的地址照旧', () => {
+    expect(validateGatewayUrl('https://@gw.example.com/gateway', 'x')).toBe('https://gw.example.com/gateway');
+    expect(validateGatewayUrl('HTTPS://GW.Example.com:443/gateway/', 'x')).toBe('https://gw.example.com/gateway');
+    expect(validateGatewayUrl('  https://gw.example.com/gateway  ', 'x')).toBe('https://gw.example.com/gateway');
+    expect(validateGatewayUrl('https://gw.example.com/a@b', 'x')).toBe('https://gw.example.com/a@b');
+    expect(validateGatewayUrl('ht\ttps://gw.example.com/gateway', 'x')).toBe('https://gw.example.com/gateway');
+  });
+});
+
 describe('分支残余第二轮', () => {
   it('httpClient 部分字段走默认', () => {
     const cfg = parseConfigJson(validConfigJson({ httpClient: { connectTimeout: 1 } }));

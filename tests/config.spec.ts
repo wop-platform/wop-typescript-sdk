@@ -54,11 +54,11 @@ const CREDENTIAL_MALFORMED: ReadonlyArray<readonly [raw: string, message: string
   ['https://u:p@', 'serverRoot 不是合法 URL'],
   ['/user:pw@host', 'serverRoot 不是合法 URL'],
   ['https://u:p@/gateway', 'serverRoot 不是合法 URL'],
-  // 少斜杠的写法被 WHATWG 解析成 userinfo + host：只报 host
-  ['https:/user:pw@host', 'serverRoot 不得含 user-info: host'],
+  // scheme 后没有 //：按解析失败处理，只报类别（多个斜杠的仍被 WHATWG 解析成 userinfo + host，只报 host）
+  ['https:/user:pw@host', 'serverRoot 不是合法 URL'],
   ['https:///user:pw@host', 'serverRoot 不得含 user-info: host'],
-  ['https:/:pw@gateway', 'serverRoot 不得含 user-info: gateway'],
-  // 其余类别回显剥离凭据后的地址
+  ['https:/:pw@gateway', 'serverRoot 不是合法 URL'],
+  // 其余类别回显剥离凭据后的地址（scheme / query 判定先于 // 判定）
   ['https:/user:pw@host?x=1', 'serverRoot 不得含 query 或 fragment: https://host/?x=1'],
   ['http:/user:pw@host', 'serverRoot 须为 HTTPS 绝对 URL: http://host/'],
   ['foo://u:p@gw.example.com', 'serverRoot 须为 HTTPS 绝对 URL: foo://gw.example.com'],
@@ -236,14 +236,15 @@ describe('配置 JSON 解析与校验', () => {
   });
 
   it(':@ 经控制符、制表符、反斜杠或少斜杠变形后仍按非空 userinfo 拒绝', () => {
-    for (const raw of [
-      '\u0001https://:@gateway\\gateway',
-      'ht\ttps://:@gateway',
-      'https::@gateway',
-      'https:\\:@gateway\\gateway',
-    ]) {
+    for (const raw of ['\u0001https://:@gateway\\gateway', 'ht\ttps://:@gateway']) {
       const message = rejection(() => parseConfigJson(validConfigJson({ serverRoot: raw })));
       expect(message).toBe('serverRoot 不得含 user-info: gateway');
+      expectNoCredentials(message);
+    }
+    // scheme 后没有 // 的变形按解析失败处理，同样不回显凭据
+    for (const raw of ['https::@gateway', 'https:\\:@gateway\\gateway']) {
+      const message = rejection(() => parseConfigJson(validConfigJson({ serverRoot: raw })));
+      expect(message).toBe('serverRoot 不是合法 URL');
       expectNoCredentials(message);
     }
     // 空 userinfo 的同款变形照旧放行
