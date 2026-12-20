@@ -19,8 +19,8 @@ export function validateGatewayUrl(value: string | null | undefined, fieldName: 
   }
   // WHATWG URL 会吞掉空 user-info（https://@host）与仅密码分隔符（https://:@host），需回看原串 authority；
   // 它解析前先去首部控制符、删制表/换行，scheme 后的斜杠与反斜杠个数不限，回看时同样处理
-  const rawUserInfo = /^[a-z][a-z0-9+.-]*:[/\\]*([^/?#]*)@/i
-    .exec(trimmed.replace(/^[\u0000-\u0020]+|[\t\n\r]/g, ''))?.[1] ?? '';
+  const raw = trimmed.replace(/^[\u0000-\u0020]+|[\t\n\r]/g, '');
+  const rawUserInfo = /^[a-z][a-z0-9+.-]*:[/\\]*([^/?#]*)@/i.exec(raw)?.[1] ?? '';
   const hasUserInfo = url.username !== '' || url.password !== '' || rawUserInfo !== '';
   const echo = (): string => {
     if (!hasUserInfo) return trimmed;
@@ -33,6 +33,11 @@ export function validateGatewayUrl(value: string | null | undefined, fieldName: 
   }
   if (url.search !== '' || url.hash !== '') {
     throw new WopError(`${fieldName} 不得含 query 或 fragment: ${echo()}`, 'configuration');
+  }
+  // 同样把单个 / 或 \ 当 //（https:/gw 与 https:\\gw 都解析成功），scheme 后没有真正的 // 即按解析失败处理；
+  // 顺序照 Java 基准：scheme / query 判定在前
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    throw new WopError(`${fieldName} 不是合法 URL${hasAt ? '' : `: ${trimmed}`}`, 'configuration');
   }
   if (hasUserInfo) {
     throw new WopError(`${fieldName} 不得含 user-info: ${url.hostname}`, 'configuration');
