@@ -414,7 +414,7 @@ describe('url：scheme 后没有 // 的地址拒绝', () => {
     ['  https:/gw.example.com/gateway  ', 'serverRoot 不是合法 URL: https:/gw.example.com/gateway'],
     // 原串含 @：不回显地址，只报类别
     ['https:/user:pw@host', 'serverRoot 不是合法 URL'],
-    ['http:/u:p@host?x=1', 'serverRoot 须为 HTTPS 绝对 URL: http://host/?x=1'],
+    ['http:/u:p@host?x=1', 'serverRoot 须为 HTTPS 绝对 URL'],
     ['https:u:p@host', 'serverRoot 不是合法 URL'],
   ])('validateGatewayUrl 拒 %p', (v, msg) => {
     let caught: unknown;
@@ -454,6 +454,39 @@ describe('url：scheme 后没有 // 的地址拒绝', () => {
     expect(validateGatewayUrl('  https://gw.example.com/gateway  ', 'x')).toBe('https://gw.example.com/gateway');
     expect(validateGatewayUrl('https://gw.example.com/a@b', 'x')).toBe('https://gw.example.com/a@b');
     expect(validateGatewayUrl('ht\ttps://gw.example.com/gateway', 'x')).toBe('https://gw.example.com/gateway');
+  });
+});
+
+describe('url：空主机与 authority 反斜杠拒绝', () => {
+  it.each([
+    // `//` 后主机为空
+    ['https:///gateway', 'serverRoot 不是合法 URL: https:///gateway'],
+    ['https://////gateway', 'serverRoot 不是合法 URL: https://////gateway'],
+    ['  https:///gateway  ', 'serverRoot 不是合法 URL: https:///gateway'],
+    // authority 原文含反斜杠
+    ['https://host\\evil.example.com/gateway', 'serverRoot 不是合法 URL: https://host\\evil.example.com/gateway'],
+    ['https://host\\gateway\\..\\..\\evil', 'serverRoot 不是合法 URL: https://host\\gateway\\..\\..\\evil'],
+    // 原串含 @：不回显地址，只报类别
+    ['https:///@gateway', 'serverRoot 不是合法 URL'],
+    ['https://@host\\gateway', 'serverRoot 不是合法 URL'],
+    // 原串含 @ 且 scheme 后没有 //：非 HTTPS / query 不回显地址
+    ['http:/u:p@host?x=1', 'serverRoot 须为 HTTPS 绝对 URL'],
+    ['https:/user:pw@host?x=1', 'serverRoot 不得含 query 或 fragment'],
+  ])('validateGatewayUrl 拒 %p', (v, msg) => {
+    let caught: unknown;
+    try {
+      validateGatewayUrl(v, 'serverRoot');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(WopError);
+    expect((caught as WopError).category).toBe('configuration');
+    expect((caught as WopError).message).toBe(msg);
+  });
+
+  it('空 userinfo 与正常地址不受影响', () => {
+    expect(validateGatewayUrl('https://@gateway', 'x')).toBe('https://gateway');
+    expect(validateGatewayUrl('HTTPS://GW.Example.com:443/gateway/', 'x')).toBe('https://gw.example.com/gateway');
   });
 });
 

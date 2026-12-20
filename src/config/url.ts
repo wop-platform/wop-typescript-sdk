@@ -20,27 +20,37 @@ export function validateGatewayUrl(value: string | null | undefined, fieldName: 
   // WHATWG URL 会吞掉空 user-info（https://@host）与仅密码分隔符（https://:@host），需回看原串 authority；
   // 它解析前先去首部控制符、删制表/换行，scheme 后的斜杠与反斜杠个数不限，回看时同样处理
   const raw = trimmed.replace(/^[\u0000-\u0020]+|[\t\n\r]/g, '');
+  const hasDoubleSlash = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
+  const rawAuthority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(raw)?.[1] ?? '';
   const rawUserInfo = /^[a-z][a-z0-9+.-]*:[/\\]*([^/?#]*)@/i.exec(raw)?.[1] ?? '';
   const hasUserInfo = url.username !== '' || url.password !== '' || rawUserInfo !== '';
+  // 规格第 234 行：解析不出非空 host 且原串含 @ 时不回显地址
+  const noEcho = hasAt && (!hasDoubleSlash || rawAuthority === '');
   const echo = (): string => {
-    if (!hasUserInfo) return trimmed;
+    if (noEcho) return '';
+    if (!hasUserInfo) return `: ${trimmed}`;
     url.username = '';
     url.password = '';
-    return url.href;
+    return `: ${url.href}`;
   };
   if (url.protocol !== 'https:') {
-    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL: ${echo()}`, 'configuration');
+    throw new WopError(`${fieldName} 须为 HTTPS 绝对 URL${echo()}`, 'configuration');
   }
   if (url.search !== '' || url.hash !== '') {
-    throw new WopError(`${fieldName} 不得含 query 或 fragment: ${echo()}`, 'configuration');
+    throw new WopError(`${fieldName} 不得含 query 或 fragment${echo()}`, 'configuration');
   }
   // 同样把单个 / 或 \ 当 //（https:/gw 与 https:\\gw 都解析成功），scheme 后没有真正的 // 即按解析失败处理；
   // 顺序照 Java 基准：scheme / query 判定在前
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    throw new WopError(`${fieldName} 不是合法 URL${hasAt ? '' : `: ${trimmed}`}`, 'configuration');
+  const notUrl = (): string => `${fieldName} 不是合法 URL${hasAt ? '' : `: ${trimmed}`}`;
+  if (!hasDoubleSlash) {
+    throw new WopError(notUrl(), 'configuration');
   }
   if (hasUserInfo) {
     throw new WopError(`${fieldName} 不得含 user-info: ${url.hostname}`, 'configuration');
+  }
+  // WHATWG 跳过 `//` 后任意多斜杠/反斜杠，且把 authority 里的 \ 当 / 归一；按原文回看拒绝空 host 与 authority 反斜杠
+  if (rawAuthority === '' || rawAuthority.includes('\\')) {
+    throw new WopError(notUrl(), 'configuration');
   }
   let normalized = `https://${url.hostname.toLowerCase()}`;
   if (url.port) {
