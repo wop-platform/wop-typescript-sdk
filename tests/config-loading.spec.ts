@@ -149,6 +149,17 @@ describe('validator：必填与语义', () => {
     expect(() => validateAndNormalize(raw)).toThrowError(/backupServerRoots\[1\]/);
   });
 
+  it('数值字段非 JSON 域整数拒绝（NaN/Infinity/小数）', () => {
+    const base = () => JSON.parse(validConfigJson());
+    for (const bad of [Infinity, -Infinity, NaN, 0.5]) {
+      expect(() => validateAndNormalize({ ...base(), expiredSeconds: bad })).toThrowError(/expiredSeconds/);
+      for (const field of ['connectTimeout', 'readTimeout', 'maxRetryCount'] as const) {
+        const raw = { ...base(), httpClient: { ...base().httpClient, [field]: bad } };
+        expect(() => validateAndNormalize(raw)).toThrowError(/httpClient/);
+      }
+    }
+  });
+
   it('httpClient 越界与 transport 透传', () => {
     const raw = { ...base(), httpClient: { connectTimeout: -1, readTimeout: 30, maxRetryCount: 0 } };
     expect(() => validateAndNormalize(raw)).toThrowError('httpClient');

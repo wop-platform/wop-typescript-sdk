@@ -493,6 +493,10 @@ describe('config 链：必填项/默认值/字段映射/边界全等（2026-10 �
     serverRoot: 'https://gw.test',
     backupServerRoots: [],
   };
+  const numericOk = {
+    expiredSeconds: 1800,
+    httpClient: { connectTimeout: 10000, readTimeout: 30000, maxRetryCount: 3 },
+  };
 
   it('五个必填项逐个缺失 → 消息全等 + category configuration', () => {
     for (const field of ['appKey', 'suite', 'merchantPrivateKey', 'platformPublicKey', 'serverRoot']) {
@@ -516,7 +520,10 @@ describe('config 链：必填项/默认值/字段映射/边界全等（2026-10 �
 
   it('不支持套件 → 消息全等 + category configuration（parseSecurityReq 异常被包装）', () => {
     expectThrow(
-      () => validateAndNormalize({ ...baseOk, suite: 'WOP-RSA1-SHA0' } as unknown as Parameters<typeof validateAndNormalize>[0]),
+      () =>
+        validateAndNormalize({ ...baseOk, ...numericOk, suite: 'WOP-RSA1-SHA0' } as unknown as Parameters<
+          typeof validateAndNormalize
+        >[0]),
       '不支持的算法套件: WOP-RSA1-SHA0',
       'configuration',
     );
@@ -524,7 +531,10 @@ describe('config 链：必填项/默认值/字段映射/边界全等（2026-10 �
 
   it('serverRoot 非 HTTPS 经 validateAndNormalize 链路 → fieldName 字面量全等（41 行）', () => {
     expectThrow(
-      () => validateAndNormalize({ ...baseOk, serverRoot: 'http://x.test' } as unknown as Parameters<typeof validateAndNormalize>[0]),
+      () =>
+        validateAndNormalize({ ...baseOk, ...numericOk, serverRoot: 'http://x.test' } as unknown as Parameters<
+          typeof validateAndNormalize
+        >[0]),
       'serverRoot 须为 HTTPS 绝对 URL: http://x.test',
       'configuration',
     );
