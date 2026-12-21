@@ -119,11 +119,10 @@ SDK 自动写入 `x-wop-sub-mch-id` 并纳入 `x-wop-sign` 的 signedHeaders。�
 在此之前携带该头会被网关忽略（按应用自身身份执行），请勿在网关就绪前启用。使用 CORS 精确
 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `x-wop-sub-mch-id`。
 
-## 平台 API 测试
+## 指定 API 环境或版本
 
-`buildRequest` 的 `apiTestTarget` 接受 `{ versionNumber: 7 }` 或 `{ versionStatus: 10 }`。
-版本类型 10、30 分别对应草稿、全量。SDK 将目标纳入商户签名。测试用例执行服务另行提供
-平台凭证，网关只在测试入口校验通过后实时选版。普通商户调用省略此参数。
+请求选项可传 `{ apiEnv: 'prod' }`、`{ apiEnv: 'gray' }` 或 `{ apiEnv: 'draft' }` 指定环境，或传 `{ apiVer: 8 }` 指定 API 业务版本号（1 至 2147483647），请勿填写版本记录 ID。
+两项互斥。商户可自行指定草稿或灰度环境。SDK 完成签名后追加 `x-wop-api-env` 或 `x-wop-api-ver`，两个头均不参与签名。均省略时使用原有路由，网关地址和 API 路径保持不变。
 
 ## 破坏性变更
 

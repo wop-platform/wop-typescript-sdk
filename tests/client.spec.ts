@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { WopClient, type ApiTestTarget } from '../src/client';
+import { WopClient, type RequestOptions } from '../src/client';
 import { canonicalRequest } from '../src/canonical';
 import { computeDigestHeader } from '../src/digest';
 import { buildDekPayload } from '../src/envelope';
@@ -641,6 +641,36 @@ describe('x-wop-sub-mch-id 子商户身份头（ISV D-13）', () => {
     ).rejects.toThrow(/subMchId 长度不能超过 128（实际 129）/);
   });
 
+  it('execute 发送未入签的路由头，仅对当前请求生效', async () => {
+    const client = new WopClient({
+      appKey: 'test-app-key',
+      suite: 'WOP-RSA3072-SHA256',
+      merchantPrivateKey: MERCH_PRIV,
+      platformPublicKey: PLAT_PUB,
+      serverRoot: 'https://gw.example.com/gateway',
+    });
+    const sent: Record<string, string>[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push(init.headers as Record<string, string>);
+      return new Response('{}', { status: 200 });
+    });
+    const routes: RequestOptions[] = [
+      { apiEnv: 'prod' }, { apiEnv: 'gray' }, { apiEnv: 'draft' }, { apiVer: 1 }, { apiVer: 2147483647 }, {},
+    ];
+    try {
+      for (const route of routes) {
+        await client.execute('GET', '/p', undefined, { ...FIXED, ...route });
+        const headers = sent.pop()!;
+        expect(headers['x-wop-api-env']).toBe(route.apiEnv);
+        expect(headers['x-wop-api-ver']).toBe(route.apiVer?.toString());
+        expect(signedNamesOf(headers)).not.toContain('x-wop-api-env');
+        expect(signedNamesOf(headers)).not.toContain('x-wop-api-ver');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('execute 路径：subMchId 经 options 透传上行并入签（fetch mock 捕获请求头）', async () => {
     const client = new WopClient({
       appKey: 'test-app-key',
@@ -672,18 +702,23 @@ describe('x-wop-sub-mch-id 子商户身份头（ISV D-13）', () => {
   });
 });
 
-describe('平台 API 测试目标', () => {
+describe('API 环境与版本', () => {
   it.each([
-    [{ versionNumber: 7 }, 'number:7'],
-    [{ versionStatus: 10 }, 'status:10'],
-  ] as const)('将目标写入商户签名 %j', async (target, expected) => {
-    const draft = await makeClient().buildRequest('POST', '/~wop-api-test/v1/order/create', BODY, {
-      apiTestTarget: target,
-    });
-    const header = 'x-wop-api-test-target';
+    [{ apiVer: 1 }, 'x-wop-api-ver', '1'],
+    [{ apiVer: 2147483647 }, 'x-wop-api-ver', '2147483647'],
+    [{ apiEnv: 'prod' }, 'x-wop-api-env', 'prod'],
+    [{ apiEnv: 'gray' }, 'x-wop-api-env', 'gray'],
+    [{ apiEnv: 'draft' }, 'x-wop-api-env', 'draft'],
+  ] as const)('签名后追加路由头 %j', async (options, header, expected) => {
+    const client = makeClient();
+    const fixed = { timestamp: 1740000000000, nonce: 'a'.repeat(32), requestId: 'fixed' };
+    const baseline = await client.buildRequest('POST', '/v1/order/create', BODY, fixed);
+    const draft = await client.buildRequest('POST', '/v1/order/create', BODY, { ...fixed, ...options });
+    expect(draft.headers['x-wop-sign']).toEqual(baseline.headers['x-wop-sign']);
+    expect(Object.keys(draft.headers).filter(k => k.startsWith('x-wop-api-'))).toEqual([header]);
     expect(draft.headers[header]).toBe(expected);
     const [, auth, expiry, names, signature] = draft.headers['x-wop-sign']!.split(/ |\//);
-    expect(names!.split(';')).toContain(header);
+    expect(names!.split(';')).not.toContain(header);
     const signed = Object.fromEntries(names!.split(';').map((name) => [name, draft.headers[name]!]));
     const canonical = canonicalRequest({
       authString: `${auth}/${expiry}`, method: draft.method, path: draft.path, queryString: '', headers: signed,
@@ -691,10 +726,21 @@ describe('平台 API 测试目标', () => {
     expect(await rsaVerify(fromBase64(MERCH_PUB), fromBase64Url(signature!), utf8Encode(canonical))).toBe(true);
   });
 
-  it.each([{}, { versionNumber: 0 }, { versionNumber: 2147483648 }, { versionStatus: 20 }, { versionStatus: 40 },
-    { versionNumber: 1, versionStatus: 10 }])('拒绝无效测试目标 %j', async (target) => {
-    await expect(makeClient().buildRequest('POST', '/p', BODY, {
-      apiTestTarget: target as ApiTestTarget,
-    })).rejects.toMatchObject({ category: 'configuration' });
+  it('路由选项仅对单次请求生效', async () => {
+    const client = makeClient();
+    const fixed = { timestamp: 1740000000000, nonce: 'a'.repeat(32), requestId: 'fixed' };
+    const baseline = await client.buildRequest('POST', '/p', BODY, fixed);
+    await client.buildRequest('POST', '/p', BODY, { ...fixed, apiEnv: 'draft' });
+    const next = await client.buildRequest('POST', '/p', BODY, fixed);
+    expect(next).toEqual(baseline);
+    expect(next.headers['x-wop-api-env']).toBeUndefined();
+    expect(next.headers['x-wop-api-ver']).toBeUndefined();
+  });
+
+  it.each([{ apiEnv: 'prod', apiVer: 1 }, { apiEnv: 'GRAY' }, { apiEnv: '' }, { apiEnv: ' draft' },
+    { apiEnv: 'test' }, { apiVer: 0 }, { apiVer: -1 }, { apiVer: 1.5 },
+    { apiVer: 2147483648 }, { apiVer: 'v8' }])('拒绝无效目标 %j', async options => {
+    await expect(makeClient().buildRequest('POST', '/p', BODY, options as RequestOptions))
+      .rejects.toMatchObject({ category: 'configuration' });
   });
 });

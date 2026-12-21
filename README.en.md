@@ -119,12 +119,11 @@ absent and behavior is byte-identical to earlier versions (AC-20).
 under the app's own identity — do not enable it early. Browser deployments with an exact CORS allowlist must add
 `x-wop-sub-mch-id` to `Access-Control-Allow-Headers`.
 
-## Platform API tests
+## Select an API environment or version
 
-`buildRequest` accepts `apiTestTarget: { versionNumber: 7 }` or
-`apiTestTarget: { versionStatus: 10 }`. Status codes 10 and 30 mean draft and full release.
-The SDK signs the target. The test-case runner supplies a separate platform credential, which the
-gateway verifies at the test endpoint before looking up the version. Omit this option for regular calls.
+Set `apiEnv` to `prod`, `gray`, or `draft`, or pass an API version number from 1 to 2147483647 such as `{ apiVer: 8 }`.
+The options are mutually exclusive. Merchants can select draft and gray environments directly. The SDK adds `x-wop-api-env` or `x-wop-api-ver` after signing. Neither header is signed.
+Omit both to keep the default routing. Neither option changes the gateway address or API path.
 
 ## Vector self-test (conformance)
 

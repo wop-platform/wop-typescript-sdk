@@ -33,15 +33,6 @@ export interface AlgorithmSuite {
 }
 
 // @public
-export type ApiTestTarget = {
-    versionNumber: number;
-    versionStatus?: never;
-} | {
-    versionNumber?: never;
-    versionStatus: 10 | 30;
-};
-
-// @public
 export function buildConfig(input: Partial<WopSdkConfig> & Pick<WopSdkConfig, 'appKey' | 'suite' | 'merchantPrivateKey' | 'platformPublicKey' | 'serverRoot'>): WopSdkConfig;
 
 // @public
@@ -171,7 +162,8 @@ export interface RequestDraft {
 
 // @public
 export interface RequestOptions {
-    apiTestTarget?: ApiTestTarget;
+    apiEnv?: 'prod' | 'gray' | 'draft';
+    apiVer?: number;
     dek?: Uint8Array;
     expiredSeconds?: number;
     iv?: Uint8Array;

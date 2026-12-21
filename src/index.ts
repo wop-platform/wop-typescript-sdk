@@ -57,6 +57,6 @@ export {
 } from './encode';
 export type { Bytes } from './encode';
 export { WopClient } from './client';
-export type { ApiTestTarget, WopConfig, RequestOptions, RequestDraft, VerifyResult, SendResult } from './client';
+export type { WopConfig, RequestOptions, RequestDraft, VerifyResult, SendResult } from './client';
 export type { Transport, TransportRequest, TransportResponse } from './transport/types';
 export { FetchTransport } from './transport/fetch';

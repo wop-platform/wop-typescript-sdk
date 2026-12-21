@@ -49,17 +49,14 @@ export interface WopConfig {
   transport?: Transport;
 }
 
-/** 平台 API 测试目标，按版本号或按版本状态选择。 */
-export type ApiTestTarget =
-  | { versionNumber: number; versionStatus?: never }
-  | { versionNumber?: never; versionStatus: 10 | 30 };
-
 /** 请求级可选项:加密等级、签名窗口与测试注入点(生产留空走默认/CSPRNG) */
 export interface RequestOptions {
   /** L0 明文（默认）/ L2 数字信封 */
   level?: 'L0' | 'L2';
-  /** 平台测试用例专用。目标写入签名头，网关另行验证平台签发的测试凭证。 */
-  apiTestTarget?: ApiTestTarget;
+  /** 单次请求选择 API 环境，与 apiVer 互斥。 */
+  apiEnv?: 'prod' | 'gray' | 'draft';
+  /** API 业务版本号，与 apiEnv 互斥。 */
+  apiVer?: number;
   /** 签名有效窗口（秒），默认 1800 */
   expiredSeconds?: number;
   /** 测试注入点：生产留空走系统时钟 */
@@ -117,21 +114,6 @@ export interface SendResult extends VerifyResult {
   status: number;
   headers: Record<string, string>;
   body: string;
-}
-
-function resolveApiTestTarget(target: ApiTestTarget | undefined): string | undefined {
-  if (target === undefined) {
-    return undefined;
-  }
-  const { versionNumber, versionStatus } = target ?? {};
-  if (versionStatus === undefined && versionNumber !== undefined
-      && Number.isInteger(versionNumber) && versionNumber > 0 && versionNumber <= 2147483647) {
-    return `number:${versionNumber}`;
-  }
-  if (versionNumber === undefined && (versionStatus === 10 || versionStatus === 30)) {
-    return `status:${versionStatus}`;
-  }
-  throw new WopError('API 测试目标必须选择一个有效的版本号或版本类型', 'configuration');
 }
 
 /** 默认签名有效窗口（秒），RequestOptions.expiredSeconds 缺省值 */
@@ -390,7 +372,16 @@ export class WopClient {
     const resolvedRequestId = resolveRequestId(options.requestId);
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
-    const apiTestTarget = resolveApiTestTarget(options.apiTestTarget);
+    const { apiEnv, apiVer } = options;
+    if (apiEnv !== undefined && apiVer !== undefined) {
+      throw new WopError('apiEnv 与 apiVer 不能同时设置', 'configuration');
+    }
+    if (apiEnv !== undefined && !['prod', 'gray', 'draft'].includes(apiEnv)) {
+      throw new WopError('apiEnv 仅支持 prod、gray、draft', 'configuration');
+    }
+    if (apiVer !== undefined && (!Number.isInteger(apiVer) || apiVer < 1 || apiVer > 2147483647)) {
+      throw new WopError('apiVer 必须为 1 至 2147483647 的整数', 'configuration');
+    }
     if (level === 'L2' && !hasBody) {
       throw new WopError('L2 加密需要非空 body', 'configuration');
     }
@@ -406,9 +397,6 @@ export class WopClient {
     // ISV D-13：签名前写入 → signedHeaders（Object.keys 排序）自动包含；缺席 = 应用自身身份
     if (resolvedSubMchId !== null) {
       headers[SUB_MCH_ID_HEADER] = resolvedSubMchId;
-    }
-    if (apiTestTarget !== undefined) {
-      headers['x-wop-api-test-target'] = apiTestTarget;
     }
     if (level === 'L2') {
       const dek = options.dek ?? (await randomBytes(32));
@@ -443,6 +431,8 @@ export class WopClient {
     // 3. requestId 透传头（附录 I）：在签名落盘**之后**写入，保证不在 signedHeaders 冻结清单中；
     //    商户未传（含 trim 后为空）→ 缺省生成，最终头恒存在
     headers[REQUEST_ID_HEADER] = resolvedRequestId ?? (await WopClient.requestIdGenerator());
+    if (apiEnv !== undefined) headers['x-wop-api-env'] = apiEnv;
+    if (apiVer !== undefined) headers['x-wop-api-ver'] = String(apiVer);
     // 附录 I/I3 日志义务：INFO 级打印最终透传头值（非敏感，豁免脱敏），供网关 AccessLog 关联排查
     console.info(`x-wop-request-id=${headers[REQUEST_ID_HEADER]} ${method.toUpperCase()} ${path}`);
 
