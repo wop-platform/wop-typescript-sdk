@@ -654,6 +654,9 @@ describe('x-wop-sub-mch-id 子商户身份头（ISV D-13）', () => {
       sent.push(init.headers as Record<string, string>);
       return new Response('{}', { status: 200 });
     });
+    // @ts-expect-error 环境和版本号不能同时指定
+    const invalidRoute: RequestOptions = { apiEnv: 'draft', apiVer: 8 };
+    await expect(makeClient().buildRequest('POST', '/p', BODY, invalidRoute)).rejects.toThrow();
     const routes: RequestOptions[] = [
       { apiEnv: 'prod' }, { apiEnv: 'gray' }, { apiEnv: 'draft' }, { apiVer: 1 }, { apiVer: 2147483647 }, {},
     ];

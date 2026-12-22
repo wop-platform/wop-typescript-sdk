@@ -50,13 +50,9 @@ export interface WopConfig {
 }
 
 /** 请求级可选项:加密等级、签名窗口与测试注入点(生产留空走默认/CSPRNG) */
-export interface RequestOptions {
+export type RequestOptions = {
   /** L0 明文（默认）/ L2 数字信封 */
   level?: 'L0' | 'L2';
-  /** 单次请求选择 API 环境，与 apiVer 互斥。 */
-  apiEnv?: 'prod' | 'gray' | 'draft';
-  /** API 业务版本号，与 apiEnv 互斥。 */
-  apiVer?: number;
   /** 签名有效窗口（秒），默认 1800 */
   expiredSeconds?: number;
   /** 测试注入点：生产留空走系统时钟 */
@@ -88,7 +84,10 @@ export interface RequestOptions {
    * configuration；本笔备用网关与重试全关，失败异常原样上抛。空/空白回退全局配置（§6.2）。
    */
   serverRoot?: string;
-}
+} & (
+  | { apiEnv?: 'prod' | 'gray' | 'draft'; apiVer?: never }
+  | { apiEnv?: never; apiVer: number }
+);
 
 /** buildRequest 产物:可直接交任意 HTTP 栈发送的(method, path, headers, wireBody) */
 export interface RequestDraft {
