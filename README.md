@@ -122,7 +122,8 @@ allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `
 ## 指定 API 环境或版本
 
 请求选项可传 `{ apiEnv: 'prod' }`、`{ apiEnv: 'gray' }` 或 `{ apiEnv: 'draft' }` 指定环境，或传 `{ apiVer: 8 }` 指定 API 业务版本号（1 至 2147483647），请勿填写版本记录 ID。
-两项互斥。商户可自行指定草稿或灰度环境。SDK 完成签名后追加 `x-wop-api-env` 或 `x-wop-api-ver`，两个头均不参与签名。均省略时使用原有路由，网关地址和 API 路径保持不变。
+两项互斥（同时传入在构造期抛 `configuration`）。商户可自行指定草稿或灰度环境。SDK 完成签名后追加 `x-wop-api-env` 或 `x-wop-api-ver`，两个头均不参与签名。均省略时使用原有路由，网关地址和 API 路径保持不变。
+使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `x-wop-api-env`、`x-wop-api-ver`。
 
 ## 破坏性变更
 

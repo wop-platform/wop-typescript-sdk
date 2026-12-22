@@ -161,23 +161,19 @@ export interface RequestDraft {
 }
 
 // @public
-export type RequestOptions = {
-    level?: 'L0' | 'L2';
-    expiredSeconds?: number;
-    timestamp?: number;
-    nonce?: string;
-    dek?: Uint8Array;
-    iv?: Uint8Array;
-    requestId?: string;
-    subMchId?: string;
-    serverRoot?: string;
-} & ({
+export interface RequestOptions {
     apiEnv?: 'prod' | 'gray' | 'draft';
-    apiVer?: never;
-} | {
-    apiEnv?: never;
-    apiVer: number;
-});
+    apiVer?: number;
+    dek?: Uint8Array;
+    expiredSeconds?: number;
+    iv?: Uint8Array;
+    level?: 'L0' | 'L2';
+    nonce?: string;
+    requestId?: string;
+    serverRoot?: string;
+    subMchId?: string;
+    timestamp?: number;
+}
 
 // @public
 export function rsaSign(privPkcs8: Uint8Array, data: Uint8Array): Promise<Bytes>;
