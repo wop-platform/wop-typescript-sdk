@@ -119,6 +119,12 @@ SDK 自动写入 `x-wop-sub-mch-id` 并纳入 `x-wop-sign` 的 signedHeaders。�
 在此之前携带该头会被网关忽略（按应用自身身份执行），请勿在网关就绪前启用。使用 CORS 精确
 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `x-wop-sub-mch-id`。
 
+## 指定 API 环境或版本
+
+请求选项可传 `{ apiEnv: 'prod' }`、`{ apiEnv: 'gray' }` 或 `{ apiEnv: 'draft' }` 指定环境，或传 `{ apiVer: 8 }` 指定 API 业务版本号（1 至 2147483647），请勿填写版本记录 ID。
+两项互斥（同时传入在构造期抛 `configuration`）。商户可自行指定草稿或灰度环境。SDK 完成签名后追加 `x-wop-api-env` 或 `x-wop-api-ver`，两个头均不参与签名。均省略时使用原有路由，网关地址和 API 路径保持不变。
+使用 CORS 精确 allowlist 的浏览器侧部署须在 `Access-Control-Allow-Headers` 中追加 `x-wop-api-env`、`x-wop-api-ver`。
+
 ## 破坏性变更
 
 - **path 含 `?` 从「拆分入 canonical」改为构造期拒绝**：`buildRequest` / `send` / `execute` 对含 `?` 或 `#` 的 path 直接抛错（configuration 类）。网关 canonical 本就不支持 query 参数，fail-fast 早于签名与发送；带筛选条件的接口请改用 body 表达。

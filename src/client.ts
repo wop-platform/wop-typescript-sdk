@@ -84,6 +84,10 @@ export interface RequestOptions {
    * configuration；本笔备用网关与重试全关，失败异常原样上抛。空/空白回退全局配置（§6.2）。
    */
   serverRoot?: string;
+  /** API 环境（prod/gray/draft）；与 apiVer 互斥，运行期校验（configuration） */
+  apiEnv?: 'prod' | 'gray' | 'draft';
+  /** API 业务版本号（1 至 2147483647 的整数）；与 apiEnv 互斥，运行期校验（configuration） */
+  apiVer?: number;
 }
 
 /** buildRequest 产物:可直接交任意 HTTP 栈发送的(method, path, headers, wireBody) */
@@ -368,6 +372,16 @@ export class WopClient {
     const resolvedRequestId = resolveRequestId(options.requestId);
     // ISV D-13：subMchId 构造即校验（fail-fast，不延迟到发送前）
     const resolvedSubMchId = resolveSubMchId(options.subMchId);
+    const { apiEnv, apiVer } = options;
+    if (apiEnv !== undefined && apiVer !== undefined) {
+      throw new WopError('apiEnv 与 apiVer 不能同时设置', 'configuration');
+    }
+    if (apiEnv !== undefined && !['prod', 'gray', 'draft'].includes(apiEnv)) {
+      throw new WopError('apiEnv 仅支持 prod、gray、draft', 'configuration');
+    }
+    if (apiVer !== undefined && (!Number.isInteger(apiVer) || apiVer < 1 || apiVer > 2147483647)) {
+      throw new WopError('apiVer 必须为 1 至 2147483647 的整数', 'configuration');
+    }
     if (level === 'L2' && !hasBody) {
       throw new WopError('L2 加密需要非空 body', 'configuration');
     }
@@ -417,6 +431,8 @@ export class WopClient {
     // 3. requestId 透传头（附录 I）：在签名落盘**之后**写入，保证不在 signedHeaders 冻结清单中；
     //    商户未传（含 trim 后为空）→ 缺省生成，最终头恒存在
     headers[REQUEST_ID_HEADER] = resolvedRequestId ?? (await WopClient.requestIdGenerator());
+    if (apiEnv !== undefined) headers['x-wop-api-env'] = apiEnv;
+    if (apiVer !== undefined) headers['x-wop-api-ver'] = String(apiVer);
     // 附录 I/I3 日志义务：INFO 级打印最终透传头值（非敏感，豁免脱敏），供网关 AccessLog 关联排查
     console.info(`x-wop-request-id=${headers[REQUEST_ID_HEADER]} ${method.toUpperCase()} ${path}`);
 

@@ -119,6 +119,13 @@ absent and behavior is byte-identical to earlier versions (AC-20).
 under the app's own identity — do not enable it early. Browser deployments with an exact CORS allowlist must add
 `x-wop-sub-mch-id` to `Access-Control-Allow-Headers`.
 
+## Select an API environment or version
+
+Set `apiEnv` to `prod`, `gray`, or `draft`, or pass an API version number from 1 to 2147483647 such as `{ apiVer: 8 }`.
+The options are mutually exclusive (passing both throws `configuration` at build time). Merchants can select draft and gray environments directly. The SDK adds `x-wop-api-env` or `x-wop-api-ver` after signing. Neither header is signed.
+Omit both to keep the default routing. Neither option changes the gateway address or API path.
+Browser deployments with an exact CORS allowlist must add `x-wop-api-env` and `x-wop-api-ver` to `Access-Control-Allow-Headers`.
+
 ## Vector self-test (conformance)
 
 `tests/fixtures/crypto-vectors.json` is fetched by `tests/fetch-pinned.mjs` from the upstream source at a pinned ref (verified by sha256), never committed, and must not be hand-edited.

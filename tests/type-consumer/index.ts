@@ -89,7 +89,20 @@ const OPTIONS: RequestOptions = {
   dek: new Uint8Array(32),
   iv: new Uint8Array(12),
   subMchId: 'PLF-SUB-001',
+  apiEnv: 'draft',
 };
+
+// 消费方契约：RequestOptions 必须保持可 extends / 模块增强的 interface（PR #93 回归）
+interface ConsumerRequestOptions extends RequestOptions {
+  consumerExtra?: string;
+}
+declare module '@wanlianyida/wop-typescript-sdk' {
+  interface RequestOptions {
+    consumerAugmented?: string;
+  }
+}
+const EXTENDED_OPTIONS: ConsumerRequestOptions = { apiVer: 8, consumerExtra: 'x' };
+const AUGMENTED_OPTIONS: RequestOptions = { apiEnv: 'gray', consumerAugmented: 'x' };
 
 const client = new WopClient(CONFIG);
 const fetchTransport: Transport = new FetchTransport();
@@ -174,4 +187,5 @@ void [
   t1, t2, t3, t4, t5, t6, t7,
   sigLen, dekAlg, ENCODED, TRIMMED, CANON_H, CANON,
   SIG_MSG_FAILED, DECRYPT_MSG_FAILED, ERR_CATEGORY, B,
+  EXTENDED_OPTIONS, AUGMENTED_OPTIONS,
 ];

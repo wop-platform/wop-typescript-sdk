@@ -162,6 +162,8 @@ export interface RequestDraft {
 
 // @public
 export interface RequestOptions {
+    apiEnv?: 'prod' | 'gray' | 'draft';
+    apiVer?: number;
     dek?: Uint8Array;
     expiredSeconds?: number;
     iv?: Uint8Array;
