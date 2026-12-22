@@ -23,6 +23,12 @@ describe('套件解析（F1，spec §2）', () => {
     expect(s.keyWrapAlgorithm).toContain('4096');
   });
 
+  it('Object.prototype 键名不得被当作已缓存套件接受', () => {
+    for (const bad of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(() => parseSecurityReq(bad)).toThrowError(WopError);
+    }
+  });
+
   it('WOP-SM2-SM3 → 抛"暂未支持"（Q7 裁决，消息精确）', () => {
     try {
       parseSecurityReq('WOP-SM2-SM3');

@@ -71,7 +71,7 @@ const KEY_ALG_FAMILY: Record<string, 'RSA' | 'SM2'> = { RSA2048: 'RSA', RSA3072:
 /** 摘要算法 → 密码族(与 KEY_ALG_FAMILY 同源维护,I5 跨族校验) */
 const DIGEST_ALG_FAMILY: Record<string, 'RSA' | 'SM2'> = { SHA256: 'RSA', SM3: 'SM2' };
 
-/** 已解析套件缓存:securityReq → 套件单例,免重复解析 */
+/** 已解析套件缓存:securityReq → 套件单例,免重复解析（查表前判自有键，避免命中原型键） */
 const SUITE_CACHE: Record<string, AlgorithmSuite> = {
   'WOP-RSA2048-SHA256': RSA2048_SUITE,
   'WOP-RSA3072-SHA256': RSA3072_SUITE,
@@ -83,7 +83,7 @@ const SUITE_CACHE: Record<string, AlgorithmSuite> = {
  * - 支持类（unsupported）：算法不在列表、跨族、SM2-SM3 暂未支持 —— 对外语义明确
  */
 export function parseSecurityReq(securityReq: string): AlgorithmSuite {
-  const cached = SUITE_CACHE[securityReq];
+  const cached = Object.hasOwn(SUITE_CACHE, securityReq) ? SUITE_CACHE[securityReq] : undefined;
   if (cached) return cached;
 
   if (typeof securityReq !== 'string' || securityReq.trim() === '') {
@@ -97,8 +97,8 @@ export function parseSecurityReq(securityReq: string): AlgorithmSuite {
     );
   }
   const [, keyAlg, digestAlg] = parts as [string, string, string];
-  const keyFamily = KEY_ALG_FAMILY[keyAlg];
-  const digestFamily = DIGEST_ALG_FAMILY[digestAlg];
+  const keyFamily = Object.hasOwn(KEY_ALG_FAMILY, keyAlg) ? KEY_ALG_FAMILY[keyAlg] : undefined;
+  const digestFamily = Object.hasOwn(DIGEST_ALG_FAMILY, digestAlg) ? DIGEST_ALG_FAMILY[digestAlg] : undefined;
   if (!keyFamily || !digestFamily) {
     throw new WopError(
       `不支持的算法组合 "${securityReq}"：密钥算法或摘要算法不在支持列表`,
