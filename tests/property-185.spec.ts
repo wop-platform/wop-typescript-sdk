@@ -15,8 +15,8 @@ const expectError = (cases: Array<[string, RegExp]>) =>
   );
 
 describe('property-185: 编码（encode）', () => {
-  it('fromHex 合法 hex 大小写往返一致，含非 hex 字符的偶数长输入必抛 parse', async () => {
-    await fc.assert(
+  it('fromHex 合法 hex 大小写往返一致，含非 hex 字符的偶数长输入必抛 parse', () => {
+    fc.assert(
       fc.property(fc.uint8Array({ minLength: 1, maxLength: 32 }), (bytes) => {
         const hex = toHex(bytes);
         expect(toHex(fromHex(hex))).toBe(hex);
@@ -27,7 +27,7 @@ describe('property-185: 编码（encode）', () => {
       fc.array(fc.constantFrom('g', 'G', 'z', '.', ' ', '-'), { minLength: 2, maxLength: 2 }),
       fc.stringMatching(/^([0-9a-fA-F]{2}){0,4}$/),
     );
-    await fc.assert(
+    fc.assert(
       fc.property(bad, ([prefix, suffix]) => {
         expect(() => fromHex(prefix.join('') + suffix)).toThrowError(WopError);
       }),
@@ -36,13 +36,13 @@ describe('property-185: 编码（encode）', () => {
 });
 
 describe('property-185: 摘要头（digest，sha-256 族）', () => {
-  it('verifyDigestHeader 接受合法 sha-256 头并按格式违规原因报错', async () => {
-    await fc.assert(
+  it('verifyDigestHeader 接受合法 sha-256 头并按格式违规原因报错', () => {
+    fc.assert(
       fc.property(fc.stringMatching(/^[0-9a-f]{64}$/), (hex) => {
         expect(verifyDigestHeader(`sha-256 ${hex}`, RSA)).toEqual({ alg: 'sha-256', hex });
       }),
     );
-    await expectError([
+    expectError([
       ['xsha-256 ' + 'a'.repeat(64), /期望 <alg>/],
       ['xsha-256  ' + 'a'.repeat(64), /期望 <alg>/],
       ['sha-256 ' + 'A'.repeat(64) + '!', /期望 <alg>/],
@@ -54,8 +54,8 @@ describe('property-185: 摘要头（digest，sha-256 族）', () => {
 });
 
 describe('property-185: 摘要头（digest，sm3 标记的格式分类）', () => {
-  it('verifyDigestHeader 对 sm3 标记仅按格式原因报错，合法 sm3 格式头对 sha-256 套件报跨族', async () => {
-    await expectError([
+  it('verifyDigestHeader 对 sm3 标记仅按格式原因报错，合法 sm3 格式头对 sha-256 套件报跨族', () => {
+    expectError([
       ['xsm3  ab', /期望 <alg>/],
       ['sm3AB cd', /期望 <alg>/],
       ['xsm3 ' + 'A'.repeat(64), /期望 <alg>/],

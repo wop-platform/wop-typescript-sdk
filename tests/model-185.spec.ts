@@ -74,8 +74,8 @@ const removeHeader = fc.constantFrom(...NAMES).map((n) => new RemoveHeader(n));
 const clearHeaders = fc.constant(new ClearHeaders());
 
 describe('model-185: canonicalHeaders 状态模型', () => {
-  it('任意命令序列（增/改/删/清空 header）与模型期望逐字节一致', async () => {
-    await fc.assert(
+  it('任意命令序列（增/改/删/清空 header）与模型期望逐字节一致', () => {
+    fc.assert(
       fc.property(fc.commands([setHeader, removeHeader, clearHeaders], { maxCommands: 12 }), (cmds) => {
         fc.modelRun(
           () => ({ model: { entries: new Map<string, string>() }, real: { headers: {} } }),
