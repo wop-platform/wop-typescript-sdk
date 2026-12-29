@@ -148,6 +148,77 @@ describe('client 边界（F6/L2 深层分支）', () => {
     expect(r.ok).toBe(false);
     expect(r.reason).toContain('JSON');
   });
+
+  const signHeaders = async (encryptHeader: string, body: string): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {
+      'x-wop-encrypt': encryptHeader,
+      'x-wop-nonce': 'n',
+      'x-wop-timestamp': '1',
+      'x-wop-content-digest': await computeDigestHeader(body),
+    };
+    const names = Object.keys(headers).sort();
+    const canonical = canonicalRequest({
+      authString: 'v1/1800',
+      method: 'POST',
+      path: '/p',
+      queryString: '',
+      headers,
+    });
+    const sig = await rsaSign(
+      fromBase64(vectors.keys.rsa3072!.privatePkcs8B64),
+      utf8Encode(canonical),
+    );
+    headers['x-wop-sign'] = `WOP-RSA3072-SHA256 v1/1800/${names.join(';')}/${toBase64Url(sig)}`;
+    return headers;
+  };
+
+  it('x-wop-encrypt 小写 l2 → 明确格式错误（严格大写 L0/L2）', async () => {
+    const body = 'plain';
+    const wrapped = await oaepWrap(
+      fromBase64(vectors.keys.rsa3072!.publicSpkiB64),
+      utf8Encode('AES-256-GCM$' + vectors.inputs.aesKeyB64u + '$' + vectors.inputs.aesIvB64u),
+    );
+    const headers = await signHeaders(`l2;dek=${toBase64Url(wrapped)}`, body);
+    const r = await makeClient().verifyResponse(headers, body, '/p');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("x-wop-encrypt 格式错误：仅支持大写 L0/L2，实际 'l2'");
+  });
+
+  it('x-wop-encrypt 小写 l0 → 明确格式错误（严格大写 L0/L2）', async () => {
+    const body = 'plain';
+    const headers = await signHeaders('l0', body);
+    const r = await makeClient().verifyResponse(headers, body, '/p');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("x-wop-encrypt 格式错误：仅支持大写 L0/L2，实际 'l0'");
+  });
+
+  it('x-wop-encrypt 非法前缀 L20 → 明确格式错误（精确匹配首段 level）', async () => {
+    const body = 'plain';
+    const wrapped = await oaepWrap(
+      fromBase64(vectors.keys.rsa3072!.publicSpkiB64),
+      utf8Encode('AES-256-GCM$' + vectors.inputs.aesKeyB64u + '$' + vectors.inputs.aesIvB64u),
+    );
+    const headers = await signHeaders(`L20;dek=${toBase64Url(wrapped)}`, body);
+    const r = await makeClient().verifyResponse(headers, body, '/p');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("x-wop-encrypt 格式错误：仅支持大写 L0/L2，实际 'L20'");
+  });
+
+  it('x-wop-encrypt 大写 L0 → 按明文放行', async () => {
+    const body = 'plain';
+    const headers = await signHeaders('L0', body);
+    const r = await makeClient().verifyResponse(headers, body, '/p');
+    expect(r.ok).toBe(true);
+    expect(r.plaintext).toBe(body);
+  });
+
+  it('x-wop-encrypt 空字符串 → 按明文放行', async () => {
+    const body = 'plain';
+    const headers = await signHeaders('', body);
+    const r = await makeClient().verifyResponse(headers, body, '/p');
+    expect(r.ok).toBe(true);
+    expect(r.plaintext).toBe(body);
+  });
 });
 
 
