@@ -121,8 +121,8 @@ export const DEFAULT_EXPIRED_SECONDS = 1800;
 
 /** 模块级默认客户端缓存（K15/K26） */
 let defaultClientInstance: WopClient | null = null;
-/** L2 数字信封 x-wop-encrypt 头前缀(小写),识别该头必入签 */
-const ENCRYPT_HEADER_PREFIX = 'l2';
+/** L2 数字信封 x-wop-encrypt 加密级别（精确大写 L2，与网关及 Java/Go/Python SDK 对齐） */
+const ENCRYPT_LEVEL_L2 = 'L2';
 
 /** 附录 I 透传头名（恒不入签；签名计算完成后写入） */
 const REQUEST_ID_HEADER = 'x-wop-request-id';
@@ -707,7 +707,17 @@ export class WopClient {
 
       // —— L2：F6③ DEK 解包 → F6④ alg 族比对（bulk 前，D8）→ F6⑤ bulk 解密 ——
       const encryptHeader = headers['x-wop-encrypt'];
-      if (encryptHeader !== undefined && encryptHeader.toLowerCase().startsWith(ENCRYPT_HEADER_PREFIX)) {
+      if (encryptHeader !== undefined && encryptHeader !== '') {
+        if (encryptHeader === 'L0') {
+          return { ok: true, plaintext: body };
+        }
+        const level = encryptHeader.split(';')[0]!.trim();
+        if (level !== ENCRYPT_LEVEL_L2) {
+          throw new WopError(
+            `x-wop-encrypt 格式错误：仅支持大写 L0/L2，实际 '${level}'`,
+            'parse',
+          );
+        }
         const dekIdx = encryptHeader.indexOf('dek=');
         if (dekIdx < 0) {
           throw new WopError('x-wop-encrypt 格式错误：L2 须携带 dek=', 'parse');

@@ -340,7 +340,7 @@ describe('client.ts：出向/入向错误文案全等（I7 纪律下协议类消
   it('L2 头缺 dek= → 文案全等', async () => {
     // 走到 L2 分支需要先过验签：平台私钥对（encrypt+nonce+timestamp）三头签名（无 body → 无 digest）
     const headers: Record<string, string> = {
-      'x-wop-encrypt': 'L2-only',
+      'x-wop-encrypt': 'L2',
       'x-wop-nonce': 'n',
       'x-wop-timestamp': '1',
     };
