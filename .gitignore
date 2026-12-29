@@ -24,3 +24,6 @@ __pycache__
 tests/fixtures/crypto-vectors.json
 tests/fixtures/interop-cases.json
 .idea/
+
+# mutator 变异报告与快照（本地生成）
+.mutator/
